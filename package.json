@@ -1,0 +1,24 @@
+{
+  "name": "numberhub-platform",
+  "version": "1.0.0",
+  "description": "NumberHub — Complete Telegram Number Management Platform & Admin Portal",
+  "scripts": {
+    "seed": "npm --prefix backend run seed",
+    "test": "npm --prefix backend test",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:dashboard": "npm --prefix dashboard run dev",
+    "build:dashboard": "npm --prefix dashboard run build"
+  },
+  "keywords": [
+    "numberhub",
+    "telegram-bot",
+    "virtual-numbers",
+    "sms-platform",
+    "admin-dashboard",
+    "express",
+    "react",
+    "mongodb"
+  ],
+  "author": "NumberHub Team",
+  "license": "ISC"
+}

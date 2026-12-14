@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-ssr/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db
+baileys_auth_info/
+db-backup.json
+.venv/
+__pycache__/
+seen_records.json
