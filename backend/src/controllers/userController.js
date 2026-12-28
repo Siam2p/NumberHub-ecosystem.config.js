@@ -80,8 +80,19 @@ class UserController {
 
       const updateData = {};
       if (adminNotes !== undefined) updateData.adminNotes = adminNotes;
-      if (balance !== undefined) updateData.balance = Number(balance);
-      if (role !== undefined) updateData.role = role;
+      if (balance !== undefined) {
+        const parsedBal = Number(balance);
+        if (!Number.isFinite(parsedBal) || parsedBal < 0) {
+          return res.status(400).json({ success: false, message: 'Balance must be a non-negative number.' });
+        }
+        updateData.balance = parsedBal;
+      }
+      if (role !== undefined) {
+        if (!['user', 'admin'].includes(role)) {
+          return res.status(400).json({ success: false, message: 'Role must be "user" or "admin".' });
+        }
+        updateData.role = role;
+      }
 
       const user = await User.findByIdAndUpdate(id, { $set: updateData }, { new: true });
       if (!user) {

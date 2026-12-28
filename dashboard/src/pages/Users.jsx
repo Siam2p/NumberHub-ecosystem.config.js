@@ -66,6 +66,16 @@ export const Users = () => {
     }
   };
 
+  const handleRoleToggle = async (u) => {
+    const newRole = u.role === 'admin' ? 'user' : 'admin';
+    try {
+      await userApi.updateUser(u._id, { role: newRole });
+      fetchUsers();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Error updating user role');
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Page Header */}
@@ -131,6 +141,7 @@ export const Users = () => {
                 <tr>
                   <th className="px-6 py-3.5">User</th>
                   <th className="px-6 py-3.5">Telegram ID</th>
+                  <th className="px-6 py-3.5">Balance</th>
                   <th className="px-6 py-3.5">Registered</th>
                   <th className="px-6 py-3.5">Role</th>
                   <th className="px-6 py-3.5">Status</th>
@@ -151,6 +162,9 @@ export const Users = () => {
                     <td className="px-6 py-4 font-mono text-xs text-slate-600 dark:text-slate-300">
                       {u.telegramId}
                     </td>
+                    <td className="px-6 py-4 font-mono text-xs text-emerald-600 dark:text-emerald-400">
+                      ${Number(u.balance || 0).toFixed(2)}
+                    </td>
                     <td className="px-6 py-4 text-xs text-slate-500 dark:text-slate-400">
                       {new Date(u.createdAt).toLocaleDateString()}
                     </td>
@@ -164,7 +178,17 @@ export const Users = () => {
                         <Badge variant="active" text="Active" />
                       )}
                     </td>
-                    <td className="px-6 py-4 text-right">
+                    <td className="px-6 py-4 text-right space-x-2 whitespace-nowrap">
+                      <button
+                        onClick={() => handleRoleToggle(u)}
+                        className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition ${
+                          u.role === 'admin'
+                            ? 'border-amber-500/30 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                            : 'border-indigo-500/30 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
+                        }`}
+                      >
+                        {u.role === 'admin' ? 'Make User' : 'Make Admin'}
+                      </button>
                       <button
                         onClick={() => openBlockModal(u)}
                         className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition ${

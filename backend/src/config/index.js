@@ -27,6 +27,11 @@ const config = {
   groqApiKey: process.env.GROQ_API_KEY || '',
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
   retentionDays: parseInt(process.env.MESSAGE_RETENTION_DAYS || '7', 10),
+  smtpHost: process.env.SMTP_HOST || 'smtp.gmail.com',
+  smtpPort: parseInt(process.env.SMTP_PORT || '465', 10),
+  smtpUser: process.env.GMAIL_USER || process.env.SMTP_USER || '',
+  smtpPass: process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || '',
+  mailFrom: process.env.MAIL_FROM || '',
 };
 
 module.exports = config;

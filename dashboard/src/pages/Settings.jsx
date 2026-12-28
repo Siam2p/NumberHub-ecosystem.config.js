@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { adminApi } from '../services/api';
+import { adminApi, authApi } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { LoadingSpinner } from '../components/LoadingSpinner';
 import { Badge } from '../components/Badge';
@@ -23,6 +23,41 @@ export const Settings = () => {
   const [auditPagination, setAuditPagination] = useState(null);
   const [auditPage, setAuditPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [profileName, setProfileName] = useState(admin?.name || '');
+  const [newEmail, setNewEmail] = useState(admin?.email || '');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [profileMsg, setProfileMsg] = useState('');
+  const [profileErr, setProfileErr] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const handleProfileSave = async (e) => {
+    e.preventDefault();
+    setProfileMsg('');
+    setProfileErr('');
+    setSavingProfile(true);
+    try {
+      const res = await authApi.updateProfile({
+        name: profileName,
+        newEmail,
+        currentPassword,
+        newPassword: newPassword || undefined,
+      });
+      if (res.data?.token) {
+        localStorage.setItem('numberhub_token', res.data.token);
+      }
+      if (res.data?.admin) {
+        localStorage.setItem('numberhub_admin', JSON.stringify(res.data.admin));
+      }
+      setCurrentPassword('');
+      setNewPassword('');
+      setProfileMsg(res.data?.message || 'Admin profile updated.');
+    } catch (err) {
+      setProfileErr(err.response?.data?.message || 'Failed to update admin account.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   const fetchSettingsAndLogs = async () => {
     try {
@@ -173,6 +208,93 @@ export const Settings = () => {
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Admin Account Management (Change Email / Password) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+        <div className="mb-5">
+          <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center">
+            <User className="w-5 h-5 mr-2 text-indigo-600" />
+            Admin Account &amp; Recovery Email
+          </h3>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Change your login email (Gmail for OTP recovery), display name, or password.
+          </p>
+        </div>
+
+        {profileMsg && (
+          <div className="mb-4 flex items-center space-x-2 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-sm">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{profileMsg}</span>
+          </div>
+        )}
+        {profileErr && (
+          <div className="mb-4 flex items-center space-x-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-sm">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{profileErr}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleProfileSave} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+              Display Name
+            </label>
+            <input
+              type="text"
+              value={profileName}
+              onChange={(e) => setProfileName(e.target.value)}
+              className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+              Admin Email / Gmail
+            </label>
+            <input
+              type="email"
+              required
+              value={newEmail}
+              onChange={(e) => setNewEmail(e.target.value)}
+              className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+              Current Password (required)
+            </label>
+            <input
+              type="password"
+              required
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white"
+              placeholder="Enter current password"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+              New Password (optional)
+            </label>
+            <input
+              type="password"
+              minLength={6}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white"
+              placeholder="Leave blank to keep current"
+            />
+          </div>
+          <div className="md:col-span-2 flex justify-end">
+            <button
+              type="submit"
+              disabled={savingProfile}
+              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold rounded-xl transition disabled:opacity-50"
+            >
+              {savingProfile ? 'Saving...' : 'Update Admin Account'}
+            </button>
+          </div>
+        </form>
       </div>
 
       {/* Audit Log Table */}

@@ -18,6 +18,7 @@ const {
   formatSingleNumberCard,
   registerCallbacks,
 } = require('./handlers');
+const { registerAdminCommands } = require('./adminHandlers');
 const {
   singleWhatsAppNumberKeyboard,
   threeNumbersKeyboard,
@@ -72,7 +73,11 @@ const initBot = async () => {
     bot.command('start', handleStart);
     bot.command('getnumber', handleGetNumber);
     bot.command('countries', handleCountries);
+    bot.command('status', handleConnectWs);
+    bot.command('today', handleTodayCalls);
+    bot.command('stats', handleTotalCalls);
     bot.command('balance', handleBalance);
+    bot.command('addbalance', handleAddBalance);
     bot.command('help', handleHelp);
 
     // Command to attach or test OTP manually: /otp 482015
@@ -85,25 +90,42 @@ const initBot = async () => {
       return handleOtpInput(ctx, code);
     });
 
-    // Register persistent reply keyboard actions matching the UI
-    bot.hears('📱 Get Number', handleGetNumber);
-    bot.hears('💬 Connect WS', handleConnectWs);
-    bot.hears('🗓 Today Calls', handleTodayCalls);
-    bot.hears('📊 Total Calls', handleTotalCalls);
-    bot.hears('💰 Add Balance', handleAddBalance);
+    // Register persistent reply keyboard actions (with or without emojis)
+    bot.hears(/get\s*number/i, handleGetNumber);
+    bot.hears(/connect\s*ws|status/i, handleConnectWs);
+    bot.hears(/today\s*calls?/i, handleTodayCalls);
+    bot.hears(/total\s*calls?|stats/i, handleTotalCalls);
+    bot.hears(/add\s*balance|deposit/i, handleAddBalance);
+    bot.hears(/^\s*[^\w]*\s*balance\s*$/i, handleBalance);
 
     // Extra aliases
-    bot.hears('🌍 Countries', handleCountries);
-    bot.hears('❓ Help & Support', handleHelp);
+    bot.hears(/countries/i, handleCountries);
+    bot.hears(/help|support/i, handleHelp);
 
     // Listen to text messages (for custom amounts, TxID submissions, and OTP tests)
     bot.on('text', handleTextMessage);
 
+    // Register admin panel commands & callbacks
+    registerAdminCommands(bot);
+
     // Register inline callbacks
     registerCallbacks(bot);
 
-    // Verify connection and start polling
+    // Verify connection and register Telegram Menu Button commands
     const botInfo = await bot.telegram.getMe();
+    await bot.telegram.setMyCommands([
+      { command: 'start', description: 'Start bot & main menu' },
+      { command: 'getnumber', description: 'Get a virtual number' },
+      { command: 'countries', description: 'View available countries' },
+      { command: 'status', description: 'Provider & connection status' },
+      { command: 'today', description: "Today's calls & OTP activity" },
+      { command: 'stats', description: 'Total account statistics' },
+      { command: 'balance', description: 'Check wallet balance' },
+      { command: 'addbalance', description: 'Deposit USDT via Binance' },
+      { command: 'admin', description: 'Admin control panel (admins)' },
+      { command: 'help', description: 'Help & usage guide' },
+    ]).catch((e) => console.warn('[Telegram Bot] setMyCommands warning:', e.message));
+    await bot.telegram.setChatMenuButton({ menu_button: { type: 'commands' } }).catch(() => {});
     isBotRunning = true;
     console.log(`[Telegram Bot] Successfully connected to Telegram as @${botInfo.username} (${botInfo.first_name})`);
 

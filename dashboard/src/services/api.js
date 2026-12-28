@@ -36,6 +36,9 @@ export const authApi = {
   login: (email, password) => api.post('/auth/login', { email, password }),
   logout: () => api.post('/auth/logout'),
   me: () => api.get('/auth/me'),
+  updateProfile: (data) => api.patch('/auth/profile', data),
+  forgotPassword: (email) => api.post('/auth/forgot-password', { email }),
+  resetPassword: (data) => api.post('/auth/reset-password', data),
 };
 
 export const adminApi = {
@@ -48,6 +51,7 @@ export const adminApi = {
 export const userApi = {
   getUsers: (params) => api.get('/admin/users', { params }),
   getUserById: (id) => api.get(`/users/${id}`),
+  updateUser: (id, data) => api.patch(`/admin/users/${id}`, data),
   blockUser: (id, isBlocked, reason) => api.patch(`/users/${id}/block`, { isBlocked, reason }),
 };
 

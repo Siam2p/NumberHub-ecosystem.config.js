@@ -12,6 +12,24 @@ const mainKeyboard = Markup.keyboard([
   ['💰 Add Balance'],
 ]).resize();
 
+const getUserKeyboard = (user) => {
+  const rows = [
+    ['📱 Get Number', '💬 Connect WS'],
+    ['🗓 Today Calls', '📊 Total Calls'],
+    ['💰 Add Balance'],
+  ];
+  if (user && (user.role === 'admin' || (process.env.ADMIN_TELEGRAM_ID && String(user.telegramId) === String(process.env.ADMIN_TELEGRAM_ID).trim()))) {
+    rows.push(['🛡️ Admin Panel']);
+  }
+  return Markup.keyboard(rows).resize();
+};
+
+const adminKeyboard = Markup.keyboard([
+  ['📊 System Stats', '👥 Users & Admins'],
+  ['💳 Pending Deposits', '🌍 Countries Control'],
+  ['📱 User Menu'],
+]).resize();
+
 /**
  * 2-column country selection inline keyboard matching the screenshot
  * Exactly the 8 designated countries:
@@ -243,6 +261,8 @@ const adminPaymentApprovalKeyboard = (paymentId, amountUSDT) => {
 
 module.exports = {
   mainKeyboard,
+  getUserKeyboard,
+  adminKeyboard,
   countrySelectionGrid,
   countryReadyKeyboard,
   serviceSelectionKeyboard,

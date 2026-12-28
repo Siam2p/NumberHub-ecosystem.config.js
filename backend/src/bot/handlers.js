@@ -1,6 +1,7 @@
 const { Markup } = require('telegraf');
 const {
   mainKeyboard,
+  getUserKeyboard,
   countrySelectionGrid,
   countryReadyKeyboard,
   serviceSelectionKeyboard,
@@ -101,7 +102,7 @@ const handleStart = async (ctx) => {
 
   await ctx.reply(welcomeText, {
     parse_mode: 'Markdown',
-    ...mainKeyboard,
+    ...getUserKeyboard(user),
   });
 
   return ctx.reply('🌏 *Select a country:*', {
@@ -153,51 +154,119 @@ const handleCountries = async (ctx) => {
   }
 };
 
+const { Assignment, Message } = require('../models');
+const config = require('../config');
+
 /**
- * "💬 Connect WS" handler
+ * "💬 Connect WS" handler — shows real active provider & live connection status
  */
 const handleConnectWs = async (ctx) => {
+  const provider = getProvider();
+  const isIprn = provider.name === 'IprnEliteProvider';
+  let statusLine = '🟢 Connected & Active';
+  let extraLine = '';
+
+  if (isIprn) {
+    try {
+      const trunks = await provider.getTrunks();
+      const trunkCount = trunks?.trunk_list?.length || 0;
+      const liveCalls = await provider.getLiveCalls().catch(() => null);
+      const activeCallsCount = Array.isArray(liveCalls)
+        ? liveCalls.length
+        : (liveCalls?.live_call_list?.length || 0);
+      statusLine = `🟢 Connected (${trunkCount} SMS trunk${trunkCount === 1 ? '' : 's'})`;
+      extraLine = `• *Live Voice Calls:* ${activeCallsCount}\n`;
+    } catch (err) {
+      statusLine = `🟡 API Error: ${String(err.message || '').replace(/[_*`[\]]/g, ' ').slice(0, 80)}`;
+    }
+  }
+
+  const alertChannel = config.alertChannelId || process.env.ALERT_CHANNEL_ID || 'Not set';
   const text =
-    `💬 *WhatsApp Session & Webhook Status*\n\n` +
-    `• *Status:* 🟢 Connected & Active\n` +
-    `• *Service:* WhatsApp Decider Engine\n` +
-    `• *Inbound Webhook:* Active on port 5050\n` +
-    `• *Auto Delivery:* Enabled (~5–10s)\n\n` +
-    `_All incoming WhatsApp verification calls & OTP codes will appear directly below your numbers._`;
+    `💬 *Provider & Connection Status*\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `• *Status:* ${statusLine}\n` +
+    `• *Provider:* ${provider.name}\n` +
+    `• *Backend Port:* ${config.port}\n` +
+    extraLine +
+    `• *Call Alert Group:* \`${alertChannel}\`\n` +
+    `• *OTP Polling:* ${isIprn ? 'Live API (every 5s)' : 'Simulated (~6s)'}\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `_Incoming OTPs appear privately in this bot; call alerts go to your alert group._`;
 
   return ctx.reply(text, { parse_mode: 'Markdown', ...mainKeyboard });
 };
 
 /**
- * "🗓 Today Calls" handler
+ * "🗓 Today Calls" handler — live MongoDB stats for today
  */
 const handleTodayCalls = async (ctx) => {
   const user = ctx.state.user;
-  const assignments = user ? await assignmentService.getActiveAssignmentsForUser(user._id) : [];
+  if (!user) return ctx.reply('Please send /start first.');
+
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+
+  const [todayAssignments, activeNow] = await Promise.all([
+    Assignment.find({ userId: user._id, createdAt: { $gte: startOfDay } }).lean(),
+    assignmentService.getActiveAssignmentsForUser(user._id),
+  ]);
+
+  const otpsToday = todayAssignments.filter((a) => a.lastOtp).length;
+  const successRate = todayAssignments.length > 0
+    ? `${Math.round((otpsToday / todayAssignments.length) * 100)}%`
+    : '0%';
+
+  const activeList = activeNow.slice(0, 5).map((a) => {
+    const num = a.phoneNumberId?.number || 'Unknown';
+    const otp = a.lastOtp ? `✅ \`${a.lastOtp}\`` : '⏳ waiting';
+    return `  • \`${num}\` — ${otp}`;
+  }).join('\n');
 
   const text =
-    `🗓 *Today's Calls & Numbers Activity*\n\n` +
-    `• *Active Numbers:* ${assignments.length}\n` +
-    `• *OTPs Delivered:* ${assignments.filter((a) => a.lastOtp).length}\n` +
-    `• *Success Rate:* 100%\n` +
-    `• *Platform:* 🟢 WhatsApp`;
+    `🗓 *Today's Calls & Numbers Activity*\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `• *Numbers Today:* ${todayAssignments.length}\n` +
+    `• *Active Right Now:* ${activeNow.length}\n` +
+    `• *OTPs Received Today:* ${otpsToday}\n` +
+    `• *Success Rate:* ${successRate}\n` +
+    (activeList ? `\n*Active Numbers:*\n${activeList}\n` : '') +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `_Tap *📱 Get Number* to request a new number._`;
 
   return ctx.reply(text, { parse_mode: 'Markdown', ...mainKeyboard });
 };
 
 /**
- * "📊 Total Calls" handler
+ * "📊 Total Calls" handler — real lifetime stats from MongoDB
  */
 const handleTotalCalls = async (ctx) => {
   const user = ctx.state.user;
-  const balance = user ? (user.balance || 0).toFixed(2) : '0.00';
+  if (!user) return ctx.reply('Please send /start first.');
+
+  const provider = getProvider();
+  const balance = Number(user.balance || 0).toFixed(2);
+  const deposited = Number(user.totalDeposited || 0).toFixed(2);
+
+  const [totalAssignments, totalOtps, userAssignmentIds] = await Promise.all([
+    Assignment.countDocuments({ userId: user._id }),
+    Assignment.countDocuments({ userId: user._id, lastOtp: { $ne: null } }),
+    Assignment.find({ userId: user._id }).distinct('_id'),
+  ]);
+  const totalMessages = userAssignmentIds.length > 0
+    ? await Message.countDocuments({ assignmentId: { $in: userAssignmentIds } })
+    : 0;
 
   const text =
-    `📊 *Total Account Statistics*\n\n` +
-    `• *Total WhatsApp Numbers:* 48\n` +
-    `• *Total OTPs Verified:* 156\n` +
-    `• *Current Balance:* \`${balance} USDT\`\n` +
-    `• *Provider:* Decider Virtual Template Engine`;
+    `📊 *Total Account Statistics*\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `• *Total Numbers Used:* ${totalAssignments}\n` +
+    `• *Total OTPs Verified:* ${totalOtps}\n` +
+    `• *Total SMS Messages:* ${totalMessages}\n` +
+    `• *Current Balance:* \`$${balance} USDT\`\n` +
+    `• *Total Deposited:* \`$${deposited} USDT\`\n` +
+    `• *Active Provider:* ${provider.name}\n` +
+    `━━━━━━━━━━━━━━━━━━━━`;
 
   return ctx.reply(text, { parse_mode: 'Markdown', ...mainKeyboard });
 };
@@ -913,7 +982,19 @@ const registerCallbacks = (bot) => {
   });
 
   // 13. Back to main wallet menu
-  bot.action(['back_to_menu', 'menu_add_balance'], async (ctx) => {
+  bot.action('back_to_menu', async (ctx) => {
+    await ctx.answerCbQuery();
+    const user = ctx.state.user;
+    const balance = user ? (user.balance || 0).toFixed(2) : '0.00';
+    return ctx.editMessageText(
+      `🏠 *Main Menu*\n\n` +
+      `💰 *Current Balance:* \`$${balance} USDT\`\n\n` +
+      `Use the keyboard buttons below to get a number, check stats, or add balance.`,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
+  bot.action('menu_add_balance', async (ctx) => {
     await ctx.answerCbQuery();
     const user = ctx.state.user;
     const balance = user ? (user.balance || 0).toFixed(2) : '0.00';
@@ -925,9 +1006,53 @@ const registerCallbacks = (bot) => {
     );
   });
 
+  // 13b. Additional inline callbacks for countryReady/service/release keyboards
+  bot.action(/^get_num_([A-Z]{2})$/, async (ctx) => {
+    try {
+      const countryCode = ctx.match[1];
+      await ctx.answerCbQuery('Fetching available number...');
+      await provisionAndDisplayNumber(ctx, countryCode);
+    } catch (err) {
+      console.error('[Bot] get_num error:', err);
+      return ctx.reply(`⚠️ Failed to load number: ${err.message}`);
+    }
+  });
+
+  bot.action(/^choose_service_(whatsapp|telegram)_([A-Z]{2})$/, async (ctx) => {
+    try {
+      const countryCode = ctx.match[2];
+      await ctx.answerCbQuery('Fetching available number...');
+      await provisionAndDisplayNumber(ctx, countryCode);
+    } catch (err) {
+      console.error('[Bot] choose_service error:', err);
+      return ctx.reply(`⚠️ Failed to load number: ${err.message}`);
+    }
+  });
+
+  bot.action(/^do_release_([a-f0-9]{24})$/, async (ctx) => {
+    try {
+      const assignmentId = ctx.match[1];
+      await assignmentService.releaseAssignment(assignmentId, {
+        reason: 'user_released',
+        userId: ctx.state.user?._id,
+      });
+      await ctx.answerCbQuery('✅ Number released.');
+      return ctx.editMessageText('✅ *Number released successfully.*', { parse_mode: 'Markdown' });
+    } catch (err) {
+      return ctx.answerCbQuery(`⚠️ ${err.message}`, { show_alert: true });
+    }
+  });
+
+  bot.action(/^cancel_release_([a-f0-9]{24})$/, async (ctx) => {
+    await ctx.answerCbQuery('Cancelled.');
+    return ctx.editMessageText('ℹ️ *Release cancelled.*', { parse_mode: 'Markdown' });
+  });
+
   // 14. ADMIN TELEGRAM APPROVAL: Approve Deposit
   bot.action(/^admin_approve_pay_([a-f0-9]{24})$/, async (ctx) => {
     try {
+      const { requireAdmin } = require('./adminHandlers');
+      if (!(await requireAdmin(ctx))) return;
       const paymentId = ctx.match[1];
       const payment = await Payment.findById(paymentId);
 
@@ -987,6 +1112,8 @@ const registerCallbacks = (bot) => {
   // 15. ADMIN TELEGRAM REJECTION: Reject Deposit
   bot.action(/^admin_reject_pay_([a-f0-9]{24})$/, async (ctx) => {
     try {
+      const { requireAdmin } = require('./adminHandlers');
+      if (!(await requireAdmin(ctx))) return;
       const paymentId = ctx.match[1];
       const payment = await Payment.findById(paymentId);
 
