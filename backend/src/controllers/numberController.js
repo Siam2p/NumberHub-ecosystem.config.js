@@ -1,5 +1,6 @@
 const numberService = require('../services/numberService');
 const messageService = require('../services/messageService');
+const { PhoneNumber, Assignment } = require('../models');
 const { getProvider } = require('../providers');
 const { logAuditEvent } = require('../utils/auditLogger');
 
@@ -133,6 +134,11 @@ class NumberController {
         return res.status(404).json({ success: false, message: 'Phone number not found' });
       }
 
+      await Assignment.updateMany(
+        { phoneNumberId: id, status: 'active' },
+        { $set: { status: 'released', releasedAt: new Date(), releasedReason: 'admin_revoked' } }
+      );
+
       await logAuditEvent({
         req,
         action: 'DELETE_PHONE_NUMBER',
@@ -144,6 +150,102 @@ class NumberController {
       res.status(200).json({
         success: true,
         message: 'Phone number removed from fleet',
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Bulk upload numbers from a .txt file / pasted text
+   */
+  async bulkUpload(req, res, next) {
+    try {
+      const { rawText, countryId, provider } = req.body;
+      if (!rawText || !String(rawText).trim()) {
+        return res.status(400).json({ success: false, message: 'No phone numbers provided.' });
+      }
+
+      const activeProvider = provider || (getProvider().name === 'IprnEliteProvider' ? 'iprn-elite' : 'manual');
+      const result = await numberService.bulkStockFromText(rawText, {
+        provider: activeProvider,
+        countryId: countryId || null,
+      });
+
+      await logAuditEvent({
+        req,
+        action: 'BULK_UPLOAD_NUMBERS',
+        targetType: 'PhoneNumber',
+        details: {
+          addedTotal: result.addedTotal,
+          duplicates: result.duplicates,
+          invalid: result.invalid,
+          unmatched: result.unmatched.length,
+          countryId: countryId || 'auto',
+        },
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: `Added ${result.addedTotal} number(s). Skipped ${result.duplicates} duplicate(s), ${result.invalid} invalid, ${result.unmatched.length} unmatched.`,
+        ...result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Bulk delete selected numbers or all numbers in a filtered country
+   */
+  async bulkDelete(req, res, next) {
+    try {
+      const { ids = [], countryId = '', status = '', deleteAllInCountry = false } = req.body || {};
+      const query = {};
+
+      if (Array.isArray(ids) && ids.length > 0) {
+        query._id = { $in: ids };
+      } else if (deleteAllInCountry && countryId) {
+        query.countryId = countryId;
+        if (status) query.status = status;
+      } else {
+        return res.status(400).json({
+          success: false,
+          message: 'Select numbers to delete or choose a country with deleteAllInCountry.',
+        });
+      }
+
+      const matching = await PhoneNumber.find(query).select('_id').lean();
+      const targetIds = matching.map((d) => d._id);
+      if (targetIds.length === 0) {
+        return res.status(200).json({
+          success: true,
+          deletedCount: 0,
+          message: 'No matching numbers found to delete.',
+        });
+      }
+
+      await Assignment.updateMany(
+        { phoneNumberId: { $in: targetIds }, status: 'active' },
+        { $set: { status: 'released', releasedAt: new Date(), releasedReason: 'admin_revoked' } }
+      );
+      const delRes = await PhoneNumber.deleteMany({ _id: { $in: targetIds } });
+
+      await logAuditEvent({
+        req,
+        action: 'BULK_DELETE_NUMBERS',
+        targetType: 'PhoneNumber',
+        details: {
+          deletedCount: delRes.deletedCount,
+          countryId: countryId || null,
+          status: status || null,
+        },
+      });
+
+      return res.status(200).json({
+        success: true,
+        deletedCount: delRes.deletedCount,
+        message: `Deleted ${delRes.deletedCount} number(s).`,
       });
     } catch (error) {
       next(error);

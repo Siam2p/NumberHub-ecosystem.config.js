@@ -50,10 +50,159 @@ const requireAdmin = async (ctx) => {
 
 const esc = (v = '') => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+const getAdminDisplayName = (from = {}) => {
+  const full = [from.first_name, from.last_name].filter(Boolean).join(' ').trim();
+  if (full && from.username) return `${full} (@${from.username})`;
+  return full || (from.username ? `@${from.username}` : `Admin ${from.id || ''}`);
+};
+
+/**
+ * Returns Telegram chat IDs that should CURRENTLY receive live admin notifications:
+ * - Only admins whose role === 'admin', not blocked, AND botMode === 'admin'
+ * - Separate admin group/channel IDs (starting with '-') from ADMIN_TELEGRAM_ID
+ * Admins currently in User Mode (botMode === 'user') will NOT receive admin notifications.
+ */
+const getActiveAdminRecipients = async () => {
+  const recipients = new Set();
+  const activeAdmins = await User.find({
+    role: 'admin',
+    isBlocked: false,
+    botMode: 'admin',
+  })
+    .select('telegramId')
+    .lean();
+
+  activeAdmins.forEach((u) => {
+    if (u.telegramId) recipients.add(String(u.telegramId));
+  });
+
+  try {
+    const setting = await SystemSetting.findOne({ key: 'payment_config' }).lean();
+    const envId = String(setting?.adminTelegramId || process.env.ADMIN_TELEGRAM_ID || '').trim();
+    if (envId) {
+      if (envId.startsWith('-')) {
+        // Group / channel admin alert target
+        recipients.add(envId);
+      } else {
+        // Personal Telegram ID: only notify if in admin mode (or no User record exists)
+        const u = await User.findOne({ telegramId: envId }).select('botMode isBlocked').lean();
+        if (!u || (!u.isBlocked && u.botMode === 'admin')) {
+          recipients.add(envId);
+        }
+      }
+    }
+  } catch (_) {}
+
+  return Array.from(recipients);
+};
+
+/**
+ * Record a sent admin notification message for cross-admin real-time synchronization
+ */
+const trackAdminPaymentMessage = async (paymentId, chatId, messageId) => {
+  if (!paymentId || !chatId || !messageId) return;
+  const cId = String(chatId);
+  await Payment.updateOne(
+    { _id: paymentId },
+    { $pull: { adminMessages: { chatId: cId } } }
+  ).catch(() => {});
+  await Payment.updateOne(
+    { _id: paymentId },
+    { $push: { adminMessages: { chatId: cId, messageId: Number(messageId) } } }
+  ).catch(() => {});
+};
+
+/**
+ * Immediately update ALL admins' copies of a payment notification message
+ * once any admin approves or rejects it.
+ */
+const syncAdminPaymentMessage = async (telegram, payment, statusText, currentRef = null) => {
+  const refs = Array.isArray(payment?.adminMessages) ? [...payment.adminMessages] : [];
+  if (currentRef?.chatId && currentRef?.messageId) {
+    const exists = refs.some(
+      (r) => String(r.chatId) === String(currentRef.chatId) && Number(r.messageId) === Number(currentRef.messageId)
+    );
+    if (!exists) {
+      refs.push({ chatId: String(currentRef.chatId), messageId: Number(currentRef.messageId) });
+    }
+  }
+
+  for (const ref of refs) {
+    try {
+      await telegram.editMessageText(
+        ref.chatId,
+        ref.messageId,
+        null,
+        statusText,
+        { parse_mode: 'Markdown' }
+      );
+    } catch (_) {
+      // Ignore if message was deleted or already identical
+    }
+  }
+};
+
+/**
+ * Format pending deposit notice consistently across live alerts and catch-up delivery
+ */
+const formatPendingDepositNotice = (payment, userObj = null) => {
+  const userLabel =
+    userObj?.firstName ||
+    (userObj?.username ? `@${userObj.username}` : null) ||
+    payment.telegramId;
+  return (
+    `🔔 *New Binance Deposit Pending Verification!*\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `👤 *User:* ${userLabel} (ID: \`${payment.telegramId}\`)\n` +
+    `💵 *Amount:* \`$${Number(payment.amountUSDT || 0).toFixed(2)} USDT\`\n` +
+    `🆔 *Order ID:* \`${payment.merchantTradeNo}\`\n` +
+    `📝 *TxID / Pay ID:* \`${payment.transactionId || 'N/A'}\`\n` +
+    `🕒 *Time:* ${new Date(payment.updatedAt || payment.createdAt || Date.now()).toLocaleTimeString()}\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `Check your Binance account and verify below:`
+  );
+};
+
+/**
+ * Deliver all pending admin deposit requests when an admin switches from User Mode -> Admin Mode
+ */
+const deliverPendingAdminAlerts = async (ctx) => {
+  const pending = await Payment.find({ status: 'pending_verification' })
+    .populate('userId', 'telegramId username firstName')
+    .sort({ createdAt: 1 })
+    .limit(15)
+    .lean();
+
+  if (!pending.length) {
+    return 0;
+  }
+
+  await ctx.reply(
+    `📬 *${pending.length} pending admin request(s) arrived while you were in User Mode:*`,
+    { parse_mode: 'Markdown' }
+  );
+
+  for (const p of pending) {
+    const sent = await ctx.reply(formatPendingDepositNotice(p, p.userId), {
+      parse_mode: 'Markdown',
+      ...adminPaymentApprovalKeyboard(p._id, p.amountUSDT),
+    });
+    if (sent?.message_id) {
+      await trackAdminPaymentMessage(p._id, ctx.chat.id, sent.message_id);
+    }
+  }
+
+  return pending.length;
+};
+
 const handleAdminPanel = async (ctx) => {
   if (!(await requireAdmin(ctx))) return;
+  const user = ctx.state.user;
+  await User.findByIdAndUpdate(user._id, { $set: { botMode: 'admin' } });
+  user.botMode = 'admin';
+
   const text =
-    `🛡️ <b>Admin Control Panel</b>\n` +
+    `🛡️ <b>Admin Control Panel</b> (<i>Mode: ADMIN — live alerts ON</i>)\n` +
     `━━━━━━━━━━━━━━━━━━━━\n` +
     `Use the buttons below or these commands:\n` +
     `• <code>/setadmin &lt;telegramId&gt;</code> — Promote user to admin\n` +
@@ -64,12 +213,27 @@ const handleAdminPanel = async (ctx) => {
     `• <code>/unban &lt;telegramId&gt;</code> — Unblock user\n` +
     `• <code>/addcountry Name CODE +DIAL [FLAG] [PRICE]</code> — Add new country\n` +
     `• Upload a <code>.txt</code> file directly to bulk-add numbers\n` +
-    `• <code>/broadcast &lt;message&gt;</code> — Message all users`;
-  return ctx.reply(text, { parse_mode: 'HTML', ...adminKeyboard });
+    `• <code>/broadcast &lt;message&gt;</code> — Message all users\n` +
+    `• <code>/usermode</code> or <b>📱 User Menu</b> — Switch back (pauses admin alerts)`;
+  await ctx.reply(text, { parse_mode: 'HTML', ...adminKeyboard });
+
+  // Catch up with all pending admin requests immediately on entering Admin Mode
+  await deliverPendingAdminAlerts(ctx).catch((err) => {
+    console.warn('[Bot Admin] Failed to deliver pending catch-up alerts:', err.message);
+  });
 };
 
 const handleSwitchToUserMenu = async (ctx) => {
-  return ctx.reply('📱 Switched to User Menu.', getUserKeyboard(ctx.state.user));
+  const user = ctx.state?.user;
+  if (user) {
+    adminPendingAction.delete(String(user.telegramId));
+    await User.findByIdAndUpdate(user._id, { $set: { botMode: 'user' } });
+    user.botMode = 'user';
+  }
+  return ctx.reply(
+    '📱 Switched to User Mode.\n_Admin notifications are paused until you open Admin Panel again._',
+    { parse_mode: 'Markdown', ...getUserKeyboard(user) }
+  );
 };
 
 const handleAdminStats = async (ctx) => {
@@ -140,17 +304,13 @@ const handleAdminPendingDeposits = async (ctx) => {
   }
 
   for (const p of pending) {
-    const u = p.userId;
-    const text =
-      `🔔 <b>Pending Deposit</b>\n` +
-      `• User: ${esc(u?.username ? '@' + u.username : u?.firstName || p.telegramId)} (<code>${esc(p.telegramId)}</code>)\n` +
-      `• Amount: <code>$${Number(p.amountUSDT || 0).toFixed(2)} USDT</code>\n` +
-      `• Order: <code>${esc(p.merchantTradeNo)}</code>\n` +
-      `• TxID: <code>${esc(p.transactionId || 'N/A')}</code>`;
-    await ctx.reply(text, {
-      parse_mode: 'HTML',
+    const sent = await ctx.reply(formatPendingDepositNotice(p, p.userId), {
+      parse_mode: 'Markdown',
       ...adminPaymentApprovalKeyboard(p._id, p.amountUSDT),
     });
+    if (sent?.message_id) {
+      await trackAdminPaymentMessage(p._id, ctx.chat.id, sent.message_id);
+    }
   }
 };
 
@@ -375,6 +535,7 @@ const handleAdminPendingText = async (ctx, next) => {
 
 const registerAdminCommands = (bot) => {
   bot.command('admin', handleAdminPanel);
+  bot.command('usermode', handleSwitchToUserMenu);
   bot.command('addcountry', async (ctx) => {
     if (!(await requireAdmin(ctx))) return;
     const args = ctx.message.text.replace(/^\/addcountry(@\w+)?\s*/i, '').trim();
@@ -433,7 +594,7 @@ const registerAdminCommands = (bot) => {
     if (!(await requireAdmin(ctx))) return;
     const targetId = ctx.message.text.split(/\s+/)[1]?.trim();
     if (!targetId) return ctx.reply('Usage: <code>/setuser &lt;telegramId&gt;</code>', { parse_mode: 'HTML' });
-    const target = await User.findOneAndUpdate({ telegramId: targetId }, { $set: { role: 'user' } }, { new: true });
+    const target = await User.findOneAndUpdate({ telegramId: targetId }, { $set: { role: 'user', botMode: 'user' } }, { new: true });
     if (!target) return ctx.reply(`⚠️ User <code>${esc(targetId)}</code> not found.`, { parse_mode: 'HTML' });
     return ctx.reply(`✅ User <code>${esc(targetId)}</code> is now a regular <b>USER</b>.`, { parse_mode: 'HTML' });
   });
@@ -531,6 +692,11 @@ const registerAdminCommands = (bot) => {
 module.exports = {
   isAdminUser,
   requireAdmin,
+  getAdminDisplayName,
+  getActiveAdminRecipients,
+  trackAdminPaymentMessage,
+  syncAdminPaymentMessage,
+  formatPendingDepositNotice,
   handleAdminPanel,
   handleStockDocument,
   handleAdminPendingText,

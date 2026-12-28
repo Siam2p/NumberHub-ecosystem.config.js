@@ -93,6 +93,10 @@ const handleStart = async (ctx) => {
   const countries = await countryService.getActiveCountries();
 
   const user = ctx.state.user;
+  if (user && user.botMode !== 'user') {
+    await User.findByIdAndUpdate(user._id, { $set: { botMode: 'user' } }).catch(() => {});
+    user.botMode = 'user';
+  }
   const balance = user ? (user.balance || 0).toFixed(2) : '0.00';
 
   const welcomeText =
@@ -194,7 +198,7 @@ const handleConnectWs = async (ctx) => {
     `━━━━━━━━━━━━━━━━━━━━\n` +
     `_Incoming OTPs appear privately in this bot; call alerts go to your alert group._`;
 
-  return ctx.reply(text, { parse_mode: 'Markdown', ...mainKeyboard });
+  return ctx.reply(text, { parse_mode: 'Markdown', ...getUserKeyboard(ctx.state.user) });
 };
 
 /**
@@ -234,7 +238,7 @@ const handleTodayCalls = async (ctx) => {
     `━━━━━━━━━━━━━━━━━━━━\n` +
     `_Tap *📱 Get Number* to request a new number._`;
 
-  return ctx.reply(text, { parse_mode: 'Markdown', ...mainKeyboard });
+  return ctx.reply(text, { parse_mode: 'Markdown', ...getUserKeyboard(ctx.state.user) });
 };
 
 /**
@@ -268,7 +272,7 @@ const handleTotalCalls = async (ctx) => {
     `• *Active Provider:* ${provider.name}\n` +
     `━━━━━━━━━━━━━━━━━━━━`;
 
-  return ctx.reply(text, { parse_mode: 'Markdown', ...mainKeyboard });
+  return ctx.reply(text, { parse_mode: 'Markdown', ...getUserKeyboard(ctx.state.user) });
 };
 
 /**
@@ -276,6 +280,10 @@ const handleTotalCalls = async (ctx) => {
  */
 const handleBalance = async (ctx) => {
   const user = ctx.state.user;
+  if (user && user.botMode !== 'user') {
+    await User.findByIdAndUpdate(user._id, { $set: { botMode: 'user' } }).catch(() => {});
+    user.botMode = 'user';
+  }
   const balance = user ? (user.balance || 0).toFixed(2) : '0.00';
   const deposited = user ? (user.totalDeposited || 0).toFixed(2) : '0.00';
 
@@ -297,6 +305,10 @@ const handleBalance = async (ctx) => {
  */
 const handleAddBalance = async (ctx) => {
   const user = ctx.state.user;
+  if (user && user.botMode !== 'user') {
+    await User.findByIdAndUpdate(user._id, { $set: { botMode: 'user' } }).catch(() => {});
+    user.botMode = 'user';
+  }
   const balance = user ? (user.balance || 0).toFixed(2) : '0.00';
 
   let binancePayId = process.env.BINANCE_PAY_ID || '987654321';
@@ -346,7 +358,7 @@ const handleHelp = async (ctx) => {
     `6. Enter it in WhatsApp and request OTP.\n` +
     `7. Your OTP is delivered automatically below the number!`;
 
-  return ctx.reply(text, { parse_mode: 'Markdown', ...mainKeyboard });
+  return ctx.reply(text, { parse_mode: 'Markdown', ...getUserKeyboard(ctx.state.user) });
 };
 
 /**
@@ -1048,27 +1060,42 @@ const registerCallbacks = (bot) => {
     return ctx.editMessageText('ℹ️ *Release cancelled.*', { parse_mode: 'Markdown' });
   });
 
-  // 14. ADMIN TELEGRAM APPROVAL: Approve Deposit
+  // 14. ADMIN TELEGRAM APPROVAL: Approve Deposit (atomic & synced across ALL admins)
   bot.action(/^admin_approve_pay_([a-f0-9]{24})$/, async (ctx) => {
     try {
-      const { requireAdmin } = require('./adminHandlers');
+      const {
+        requireAdmin,
+        getAdminDisplayName,
+        syncAdminPaymentMessage,
+      } = require('./adminHandlers');
       if (!(await requireAdmin(ctx))) return;
       const paymentId = ctx.match[1];
-      const payment = await Payment.findById(paymentId);
+      const actorName = getAdminDisplayName(ctx.from);
+      const actorId = ctx.from.id.toString();
+
+      // Atomic status transition prevents double-approval when multiple admins click simultaneously
+      const payment = await Payment.findOneAndUpdate(
+        { _id: paymentId, status: { $in: ['pending', 'pending_verification'] } },
+        {
+          $set: {
+            status: 'paid',
+            paidAt: new Date(),
+            verifiedBy: actorId,
+            verifiedByName: actorName,
+            verifiedAt: new Date(),
+          },
+        },
+        { new: true }
+      );
 
       if (!payment) {
-        return ctx.answerCbQuery('Payment not found.', { show_alert: true });
+        const existing = await Payment.findById(paymentId).lean();
+        if (!existing) {
+          return ctx.answerCbQuery('Payment not found.', { show_alert: true });
+        }
+        const byWho = existing.verifiedByName || existing.verifiedBy || 'another admin';
+        return ctx.answerCbQuery(`Already ${existing.status} by ${byWho}.`, { show_alert: true });
       }
-
-      if (payment.status === 'paid') {
-        return ctx.answerCbQuery('Already approved.', { show_alert: true });
-      }
-
-      // Mark payment paid
-      payment.status = 'paid';
-      payment.paidAt = new Date();
-      payment.verifiedBy = ctx.from.id.toString();
-      await payment.save();
 
       // Credit user
       const targetUser = await User.findById(payment.userId);
@@ -1094,36 +1121,59 @@ const registerCallbacks = (bot) => {
 
       await ctx.answerCbQuery(`✅ Approved $${payment.amountUSDT} USDT!`, { show_alert: true });
 
-      return ctx.editMessageText(
+      const statusText =
         `✅ *DEPOSIT APPROVED*\n\n` +
-        `👤 User: \`${targetUser?.telegramId}\`\n` +
+        `👤 User: \`${targetUser?.telegramId || payment.telegramId}\`\n` +
         `💵 Amount: \`$${payment.amountUSDT.toFixed(2)} USDT\`\n` +
         `🆔 Order: \`${payment.merchantTradeNo}\`\n` +
-        `📝 TxID: \`${payment.transactionId}\`\n` +
-        `🕒 Approved At: ${new Date().toLocaleTimeString()}`,
-        { parse_mode: 'Markdown' }
-      );
+        `📝 TxID: \`${payment.transactionId || 'N/A'}\`\n` +
+        `🛡️ Handled by: *${actorName}*\n` +
+        `🕒 Approved At: ${new Date().toLocaleTimeString()}`;
+
+      await syncAdminPaymentMessage(ctx.telegram, payment, statusText, {
+        chatId: ctx.chat?.id,
+        messageId: ctx.callbackQuery?.message?.message_id,
+      });
     } catch (err) {
       console.error('[Bot] admin_approve_pay error:', err);
       return ctx.answerCbQuery(`Error: ${err.message}`, { show_alert: true });
     }
   });
 
-  // 15. ADMIN TELEGRAM REJECTION: Reject Deposit
+  // 15. ADMIN TELEGRAM REJECTION: Reject Deposit (atomic & synced across ALL admins)
   bot.action(/^admin_reject_pay_([a-f0-9]{24})$/, async (ctx) => {
     try {
-      const { requireAdmin } = require('./adminHandlers');
+      const {
+        requireAdmin,
+        getAdminDisplayName,
+        syncAdminPaymentMessage,
+      } = require('./adminHandlers');
       if (!(await requireAdmin(ctx))) return;
       const paymentId = ctx.match[1];
-      const payment = await Payment.findById(paymentId);
+      const actorName = getAdminDisplayName(ctx.from);
+      const actorId = ctx.from.id.toString();
+
+      const payment = await Payment.findOneAndUpdate(
+        { _id: paymentId, status: { $in: ['pending', 'pending_verification'] } },
+        {
+          $set: {
+            status: 'rejected',
+            verifiedBy: actorId,
+            verifiedByName: actorName,
+            verifiedAt: new Date(),
+          },
+        },
+        { new: true }
+      );
 
       if (!payment) {
-        return ctx.answerCbQuery('Payment not found.', { show_alert: true });
+        const existing = await Payment.findById(paymentId).lean();
+        if (!existing) {
+          return ctx.answerCbQuery('Payment not found.', { show_alert: true });
+        }
+        const byWho = existing.verifiedByName || existing.verifiedBy || 'another admin';
+        return ctx.answerCbQuery(`Already ${existing.status} by ${byWho}.`, { show_alert: true });
       }
-
-      payment.status = 'rejected';
-      payment.verifiedBy = ctx.from.id.toString();
-      await payment.save();
 
       const targetUser = await User.findById(payment.userId);
       if (targetUser) {
@@ -1140,14 +1190,19 @@ const registerCallbacks = (bot) => {
 
       await ctx.answerCbQuery('❌ Deposit rejected.', { show_alert: true });
 
-      return ctx.editMessageText(
+      const statusText =
         `❌ *DEPOSIT REJECTED*\n\n` +
-        `👤 User: \`${targetUser?.telegramId}\`\n` +
+        `👤 User: \`${targetUser?.telegramId || payment.telegramId}\`\n` +
         `💵 Amount: \`$${payment.amountUSDT.toFixed(2)} USDT\`\n` +
         `🆔 Order: \`${payment.merchantTradeNo}\`\n` +
-        `📝 TxID: \`${payment.transactionId}\``,
-        { parse_mode: 'Markdown' }
-      );
+        `📝 TxID: \`${payment.transactionId || 'N/A'}\`\n` +
+        `🛡️ Handled by: *${actorName}*\n` +
+        `🕒 Rejected At: ${new Date().toLocaleTimeString()}`;
+
+      await syncAdminPaymentMessage(ctx.telegram, payment, statusText, {
+        chatId: ctx.chat?.id,
+        messageId: ctx.callbackQuery?.message?.message_id,
+      });
     } catch (err) {
       console.error('[Bot] admin_reject_pay error:', err);
       return ctx.answerCbQuery(`Error: ${err.message}`, { show_alert: true });
@@ -1201,33 +1256,25 @@ const handleTextMessage = async (ctx, next) => {
       { parse_mode: 'Markdown' }
     );
 
-    // Notify Admin in Telegram
+    // Notify ONLY admins currently in Admin Mode (admins in User Mode get catch-up on switch)
     try {
-      const setting = await SystemSetting.findOne({ key: 'payment_config' });
-      const adminTelegramId = setting?.adminTelegramId || process.env.ADMIN_TELEGRAM_ID;
-      const adminUsers = await User.find({ role: 'admin' });
-      const recipients = new Set();
-
-      if (adminTelegramId && adminTelegramId.trim()) recipients.add(adminTelegramId.trim());
-      adminUsers.forEach((u) => recipients.add(u.telegramId));
-
-      const adminNotice =
-        `🔔 *New Binance Deposit Pending Verification!*\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `👤 *User:* ${user?.firstName || user?.username || fromId} (ID: \`${fromId}\`)\n` +
-        `💵 *Amount:* \`$${payment.amountUSDT.toFixed(2)} USDT\`\n` +
-        `🆔 *Order ID:* \`${payment.merchantTradeNo}\`\n` +
-        `📝 *TxID / Pay ID:* \`${text}\`\n` +
-        `🕒 *Time:* ${new Date().toLocaleTimeString()}\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `Check your Binance account and verify below:`;
+      const {
+        getActiveAdminRecipients,
+        formatPendingDepositNotice,
+        trackAdminPaymentMessage,
+      } = require('./adminHandlers');
+      const recipients = await getActiveAdminRecipients();
+      const adminNotice = formatPendingDepositNotice(payment, user);
 
       for (const adminChatId of recipients) {
         try {
-          await ctx.telegram.sendMessage(adminChatId, adminNotice, {
+          const sent = await ctx.telegram.sendMessage(adminChatId, adminNotice, {
             parse_mode: 'Markdown',
             ...adminPaymentApprovalKeyboard(payment._id, payment.amountUSDT),
           });
+          if (sent?.message_id) {
+            await trackAdminPaymentMessage(payment._id, adminChatId, sent.message_id);
+          }
         } catch (e) {}
       }
     } catch (adminNotifErr) {
@@ -1244,7 +1291,12 @@ const handleTextMessage = async (ctx, next) => {
     return handleOtpInput(ctx, cleanOtp);
   }
 
-  // 4. Send message to AI Assistant
+  // 4. Skip AI assistant for slash commands
+  if (text.startsWith('/')) {
+    return next();
+  }
+
+  // 5. Send message to AI Assistant
   try {
     const aiAnswer = await aiService.generateAnswer({
       user: ctx.state.user,

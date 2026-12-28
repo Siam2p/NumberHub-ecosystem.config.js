@@ -90,29 +90,30 @@ const initBot = async () => {
       return handleOtpInput(ctx, code);
     });
 
+    // Register admin panel commands, buttons & callbacks FIRST
+    // so they are never swallowed by user regexes or the AI text handler
+    registerAdminCommands(bot);
+
     // Register persistent reply keyboard actions (with or without emojis)
     bot.hears(/get\s*number/i, handleGetNumber);
-    bot.hears(/connect\s*ws|status/i, handleConnectWs);
+    bot.hears(/connect\s*ws|^\s*status\s*$/i, handleConnectWs);
     bot.hears(/today\s*calls?/i, handleTodayCalls);
-    bot.hears(/total\s*calls?|stats/i, handleTotalCalls);
+    bot.hears(/total\s*calls?|^\s*stats\s*$/i, handleTotalCalls);
     bot.hears(/add\s*balance|deposit/i, handleAddBalance);
     bot.hears(/^\s*[^\w]*\s*balance\s*$/i, handleBalance);
 
     // Extra aliases
-    bot.hears(/countries/i, handleCountries);
+    bot.hears(/^\s*[^\w]*\s*countries\s*$/i, handleCountries);
     bot.hears(/help|support/i, handleHelp);
+
+    // Register inline callbacks
+    registerCallbacks(bot);
 
     // Listen to .txt document uploads for admin bulk number stocking
     bot.on('document', handleStockDocument);
 
-    // Handle pending admin text prompts (e.g. Add Country), then standard text messages
+    // Handle pending admin text prompts (e.g. Add Country), then standard text / AI messages LAST
     bot.on('text', handleAdminPendingText, handleTextMessage);
-
-    // Register admin panel commands & callbacks
-    registerAdminCommands(bot);
-
-    // Register inline callbacks
-    registerCallbacks(bot);
 
     // Verify connection and register Telegram Menu Button commands
     const botInfo = await bot.telegram.getMe();

@@ -22,6 +22,8 @@ router.post('/otp', numberController.simulateOtp);
 
 // Protected inventory endpoints
 router.get('/', requireAuth, numberController.getNumbers);
+router.post('/bulk-upload', requireAuth, numberController.bulkUpload);
+router.post('/bulk-delete', requireAuth, numberController.bulkDelete);
 router.get('/:id', requireAuth, numberController.getNumberById);
 router.post('/', requireAuth, validate(createNumberSchema), numberController.createNumber);
 router.patch('/:id', requireAuth, numberController.updateNumber);

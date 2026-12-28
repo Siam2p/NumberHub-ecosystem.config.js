@@ -138,8 +138,9 @@ class NumberService {
    * Bulk import phone numbers from a plain-text (.txt) file content.
    * Auto-matches each number to an existing Country by longest dialCode prefix.
    */
-  async bulkStockFromText(rawText = '', { provider = 'iprn-elite' } = {}) {
+  async bulkStockFromText(rawText = '', { provider = 'iprn-elite', countryId = null } = {}) {
     const countries = await Country.find().lean();
+    const forcedCountry = countryId ? countries.find((c) => String(c._id) === String(countryId)) : null;
     const sortedCountries = [...countries].sort(
       (a, b) => String(b.dialCode || '').replace(/\D/g, '').length - String(a.dialCode || '').replace(/\D/g, '').length
     );
@@ -169,10 +170,12 @@ class NumberService {
       seen.add(cleaned);
 
       const digits = cleaned.slice(1);
-      const matchedCountry = sortedCountries.find((c) => {
-        const dial = String(c.dialCode || '').replace(/\D/g, '');
-        return dial && digits.startsWith(dial);
-      });
+      const matchedCountry =
+        forcedCountry ||
+        sortedCountries.find((c) => {
+          const dial = String(c.dialCode || '').replace(/\D/g, '');
+          return dial && digits.startsWith(dial);
+        });
 
       if (!matchedCountry) {
         unmatched.push(cleaned);

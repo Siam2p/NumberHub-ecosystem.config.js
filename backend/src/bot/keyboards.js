@@ -18,7 +18,13 @@ const getUserKeyboard = (user) => {
     ['🗓 Today Calls', '📊 Total Calls'],
     ['💰 Add Balance'],
   ];
-  if (user && (user.role === 'admin' || (process.env.ADMIN_TELEGRAM_ID && String(user.telegramId) === String(process.env.ADMIN_TELEGRAM_ID).trim()))) {
+  const isRoleAdmin = String(user?.role || '').toLowerCase() === 'admin';
+  const isEnvAdmin = Boolean(
+    user?.telegramId &&
+    process.env.ADMIN_TELEGRAM_ID &&
+    String(user.telegramId) === String(process.env.ADMIN_TELEGRAM_ID).trim()
+  );
+  if (user && (isRoleAdmin || isEnvAdmin)) {
     rows.push(['🛡️ Admin Panel']);
   }
   return Markup.keyboard(rows).resize();

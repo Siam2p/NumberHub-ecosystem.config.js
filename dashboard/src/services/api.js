@@ -65,6 +65,9 @@ export const numberApi = {
   getNumbers: (params) => api.get('/admin/numbers', { params }),
   getAvailable: (countryCode) => api.get('/numbers/available', { params: { countryCode } }),
   createNumber: (data) => api.post('/numbers', data),
+  bulkUpload: (data) => api.post('/numbers/bulk-upload', data),
+  bulkDelete: (data) => api.post('/numbers/bulk-delete', data),
+  deleteNumber: (id) => api.delete(`/numbers/${id}`),
 };
 
 export const assignmentApi = {

@@ -52,7 +52,15 @@ const paymentSchema = new mongoose.Schema(
     senderNote: { type: String, default: '' },
     adminNote: { type: String, default: '' },
     verifiedBy: { type: String, default: '' },
+    verifiedByName: { type: String, default: '' },
     verifiedAt: { type: Date, default: null },
+    adminMessages: [
+      {
+        chatId: { type: String, required: true },
+        messageId: { type: Number, required: true },
+        _id: false,
+      },
+    ],
     webhookPayload: { type: Object, default: null },
   },
   { timestamps: true }
