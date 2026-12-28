@@ -18,7 +18,7 @@ const {
   formatSingleNumberCard,
   registerCallbacks,
 } = require('./handlers');
-const { registerAdminCommands } = require('./adminHandlers');
+const { registerAdminCommands, handleStockDocument, handleAdminPendingText } = require('./adminHandlers');
 const {
   singleWhatsAppNumberKeyboard,
   threeNumbersKeyboard,
@@ -102,8 +102,11 @@ const initBot = async () => {
     bot.hears(/countries/i, handleCountries);
     bot.hears(/help|support/i, handleHelp);
 
-    // Listen to text messages (for custom amounts, TxID submissions, and OTP tests)
-    bot.on('text', handleTextMessage);
+    // Listen to .txt document uploads for admin bulk number stocking
+    bot.on('document', handleStockDocument);
+
+    // Handle pending admin text prompts (e.g. Add Country), then standard text messages
+    bot.on('text', handleAdminPendingText, handleTextMessage);
 
     // Register admin panel commands & callbacks
     registerAdminCommands(bot);

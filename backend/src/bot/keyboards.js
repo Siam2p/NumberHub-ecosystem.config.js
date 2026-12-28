@@ -27,6 +27,7 @@ const getUserKeyboard = (user) => {
 const adminKeyboard = Markup.keyboard([
   ['📊 System Stats', '👥 Users & Admins'],
   ['💳 Pending Deposits', '🌍 Countries Control'],
+  ['📥 Add Stock (.txt)', '➕ Add Country'],
   ['📱 User Menu'],
 ]).resize();
 

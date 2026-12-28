@@ -7,7 +7,11 @@
 const { Markup } = require('telegraf');
 const { User, Country, Assignment, Message, Payment, SystemSetting } = require('../models');
 const { getProvider } = require('../providers');
+const numberService = require('../services/numberService');
 const { adminKeyboard, getUserKeyboard, adminPaymentApprovalKeyboard } = require('./keyboards');
+
+// Pending interactive admin input state keyed by telegramId
+const adminPendingAction = new Map();
 
 const isEnvAdminId = async (telegramId) => {
   const id = String(telegramId || '').trim();
@@ -58,6 +62,8 @@ const handleAdminPanel = async (ctx) => {
     `• <code>/addbal &lt;telegramId&gt; &lt;amount&gt;</code> — Add balance\n` +
     `• <code>/ban &lt;telegramId&gt; [reason]</code> — Block user\n` +
     `• <code>/unban &lt;telegramId&gt;</code> — Unblock user\n` +
+    `• <code>/addcountry Name CODE +DIAL [FLAG] [PRICE]</code> — Add new country\n` +
+    `• Upload a <code>.txt</code> file directly to bulk-add numbers\n` +
     `• <code>/broadcast &lt;message&gt;</code> — Message all users`;
   return ctx.reply(text, { parse_mode: 'HTML', ...adminKeyboard });
 };
@@ -189,13 +195,208 @@ const handleAdminCountries = async (ctx) => {
   });
 };
 
+const handleAddStockPrompt = async (ctx) => {
+  if (!(await requireAdmin(ctx))) return;
+  adminPendingAction.set(String(ctx.state.user.telegramId), { type: 'stock_upload' });
+  return ctx.reply(
+    `📥 <b>Bulk Add Numbers (.txt)</b>\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `Send a <code>.txt</code> file with one phone number per line (with country code, e.g. <code>+593981234567</code>).\n\n` +
+    `<i>Duplicates and invalid lines are skipped automatically. Countries are matched by dial code.</i>`,
+    { parse_mode: 'HTML', ...adminKeyboard }
+  );
+};
+
+const handleStockDocument = async (ctx) => {
+  if (!(await isAdminUser(ctx))) return;
+  const doc = ctx.message?.document;
+  if (!doc) return;
+
+  const fileName = doc.file_name || '';
+  const isTxt = fileName.toLowerCase().endsWith('.txt') || doc.mime_type === 'text/plain';
+  if (!isTxt) {
+    return ctx.reply('⚠️ Please upload a valid <code>.txt</code> file containing phone numbers.', {
+      parse_mode: 'HTML',
+      ...adminKeyboard,
+    });
+  }
+
+  adminPendingAction.delete(String(ctx.state.user.telegramId));
+
+  try {
+    await ctx.reply('⏳ Processing numbers file...');
+    const fileLink = await ctx.telegram.getFileLink(doc.file_id);
+    const response = await fetch(fileLink.href);
+    if (!response.ok) {
+      throw new Error(`Failed to download file (HTTP ${response.status})`);
+    }
+    const rawText = await response.text();
+    const provider = getProvider();
+    const result = await numberService.bulkStockFromText(rawText, {
+      provider: provider.name === 'IprnEliteProvider' ? 'iprn-elite' : 'manual',
+    });
+
+    if (result.addedTotal === 0) {
+      const details = [
+        result.duplicates > 0 ? `Duplicates: ${result.duplicates}` : null,
+        result.invalid > 0 ? `Invalid: ${result.invalid}` : null,
+        result.unmatched.length > 0 ? `Unmatched country: ${result.unmatched.length}` : null,
+      ].filter(Boolean).join(' · ');
+
+      return ctx.reply(
+        `ℹ️ No new numbers were added.\n${details || 'Check the file format and ensure the country exists first (/addcountry).'}`,
+        { parse_mode: 'HTML', ...adminKeyboard }
+      );
+    }
+
+    const countryLines = result.byCountry.map(
+      ({ country, count }) => `${country.flag || '🏳️'} <b>${esc(country.name)}</b> (${esc(country.code)}): +${count} added`
+    );
+
+    const extraInfo = [
+      result.duplicates > 0 ? `Duplicates skipped: ${result.duplicates}` : null,
+      result.invalid > 0 ? `Invalid skipped: ${result.invalid}` : null,
+      result.unmatched.length > 0 ? `Unmatched country: ${result.unmatched.length}` : null,
+    ].filter(Boolean).join('\n');
+
+    return ctx.reply(
+      `✅ <b>Stocked ${result.addedTotal} New Number(s)</b>\n\n` +
+      `${countryLines.join('\n')}` +
+      (extraInfo ? `\n\n${esc(extraInfo)}` : ''),
+      { parse_mode: 'HTML', ...adminKeyboard }
+    );
+  } catch (err) {
+    console.error('[Bot Admin] Stock document error:', err);
+    return ctx.reply(`⚠️ Failed to stock numbers: ${esc(err.message)}`, { parse_mode: 'HTML', ...adminKeyboard });
+  }
+};
+
+const parseAndSaveCountry = async (rawArgs) => {
+  // Expected: Name CODE +DIAL [FLAG] [PRICE]
+  // Supports multi-word country names like: "United States US +1 🇺🇸 0.20"
+  const tokens = String(rawArgs || '').trim().split(/\s+/).filter(Boolean);
+  if (tokens.length < 3) {
+    throw new Error('Format: Name CODE +DIAL [FLAG] [PRICE]\nExample: Brazil BR +55 🇧🇷 0.18');
+  }
+
+  // Find index of dial code token (+digits)
+  const dialIdx = tokens.findIndex((t) => /^\+\d{1,4}$/.test(t));
+  if (dialIdx < 2) {
+    throw new Error('Include a valid ISO code and dial code (e.g. Brazil BR +55 🇧🇷 0.18).');
+  }
+
+  const code = tokens[dialIdx - 1].toUpperCase();
+  if (!/^[A-Z]{2,3}$/.test(code)) {
+    throw new Error('Country code must be 2-3 letters (e.g. BR, US, BD).');
+  }
+  const name = tokens.slice(0, dialIdx - 1).join(' ');
+  const dialCode = tokens[dialIdx];
+
+  let flag = '🏳️';
+  let price = 0.15;
+  for (const extra of tokens.slice(dialIdx + 1)) {
+    if (/^\d+(\.\d+)?$/.test(extra)) {
+      price = parseFloat(extra);
+    } else if (extra.length <= 8) {
+      flag = extra;
+    }
+  }
+
+  const existing = await Country.findOne({ code });
+  if (existing) {
+    existing.name = name;
+    existing.dialCode = dialCode;
+    existing.flag = flag || existing.flag;
+    existing.price = price;
+    existing.isActive = true;
+    await existing.save();
+    return { country: existing, updated: true };
+  }
+
+  const created = await Country.create({
+    name,
+    code,
+    dialCode,
+    flag,
+    price,
+    basePrice: Math.max(0, Number((price - 0.02).toFixed(2))),
+    isActive: true,
+  });
+  return { country: created, updated: false };
+};
+
+const handleAddCountryPrompt = async (ctx) => {
+  if (!(await requireAdmin(ctx))) return;
+  adminPendingAction.set(String(ctx.state.user.telegramId), { type: 'add_country' });
+  return ctx.reply(
+    `➕ <b>Add New Country</b>\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `Send the country details in this format:\n` +
+    `<code>Name CODE +DIAL [FLAG] [PRICE]</code>\n\n` +
+    `<b>Example:</b>\n` +
+    `<code>Brazil BR +55 🇧🇷 0.18</code>\n` +
+    `<code>United States US +1 🇺🇸 0.25</code>\n\n` +
+    `<i>Send /cancel to abort.</i>`,
+    { parse_mode: 'HTML', ...adminKeyboard }
+  );
+};
+
+const handleAdminPendingText = async (ctx, next) => {
+  const fromId = String(ctx.from?.id || '');
+  const text = ctx.message?.text?.trim() || '';
+  if (!fromId || !adminPendingAction.has(fromId)) return next();
+
+  if (/^\/cancel/i.test(text)) {
+    adminPendingAction.delete(fromId);
+    return ctx.reply('❌ Action cancelled.', { ...adminKeyboard });
+  }
+
+  const pending = adminPendingAction.get(fromId);
+  if (pending.type === 'add_country' && !text.startsWith('/')) {
+    if (!(await requireAdmin(ctx))) {
+      adminPendingAction.delete(fromId);
+      return;
+    }
+    adminPendingAction.delete(fromId);
+    try {
+      const { country, updated } = await parseAndSaveCountry(text);
+      return ctx.reply(
+        `✅ <b>Country ${updated ? 'Updated' : 'Added'}!</b>\n` +
+        `${country.flag} <b>${esc(country.name)}</b> (<code>${esc(country.code)}</code> · ${esc(country.dialCode)}) — <code>$${Number(country.price).toFixed(2)}</code>`,
+        { parse_mode: 'HTML', ...adminKeyboard }
+      );
+    } catch (err) {
+      return ctx.reply(`⚠️ ${esc(err.message)}`, { parse_mode: 'HTML', ...adminKeyboard });
+    }
+  }
+
+  return next();
+};
+
 const registerAdminCommands = (bot) => {
   bot.command('admin', handleAdminPanel);
+  bot.command('addcountry', async (ctx) => {
+    if (!(await requireAdmin(ctx))) return;
+    const args = ctx.message.text.replace(/^\/addcountry(@\w+)?\s*/i, '').trim();
+    if (!args) return handleAddCountryPrompt(ctx);
+    try {
+      const { country, updated } = await parseAndSaveCountry(args);
+      return ctx.reply(
+        `✅ <b>Country ${updated ? 'Updated' : 'Added'}!</b>\n` +
+        `${country.flag} <b>${esc(country.name)}</b> (<code>${esc(country.code)}</code> · ${esc(country.dialCode)}) — <code>$${Number(country.price).toFixed(2)}</code>`,
+        { parse_mode: 'HTML', ...adminKeyboard }
+      );
+    } catch (err) {
+      return ctx.reply(`⚠️ ${esc(err.message)}`, { parse_mode: 'HTML', ...adminKeyboard });
+    }
+  });
   bot.hears(/admin\s*panel/i, handleAdminPanel);
   bot.hears(/system\s*stats/i, handleAdminStats);
   bot.hears(/users\s*&\s*admins/i, handleAdminUsersList);
   bot.hears(/pending\s*deposits/i, handleAdminPendingDeposits);
   bot.hears(/countries\s*control/i, handleAdminCountries);
+  bot.hears(/add\s*stock/i, handleAddStockPrompt);
+  bot.hears(/add\s*country/i, handleAddCountryPrompt);
   bot.hears(/user\s*menu/i, handleSwitchToUserMenu);
 
   // Toggle country ON/OFF
@@ -331,5 +532,7 @@ module.exports = {
   isAdminUser,
   requireAdmin,
   handleAdminPanel,
+  handleStockDocument,
+  handleAdminPendingText,
   registerAdminCommands,
 };

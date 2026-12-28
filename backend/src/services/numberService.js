@@ -124,6 +124,92 @@ class NumberService {
       details: results,
     };
   }
+
+  /**
+   * Normalize a phone number line into E.164 format (+digits)
+   */
+  normalizePhoneNumber(raw = '') {
+    const digits = String(raw).replace(/[^\d]/g, '');
+    if (!digits) return '';
+    return `+${digits}`;
+  }
+
+  /**
+   * Bulk import phone numbers from a plain-text (.txt) file content.
+   * Auto-matches each number to an existing Country by longest dialCode prefix.
+   */
+  async bulkStockFromText(rawText = '', { provider = 'iprn-elite' } = {}) {
+    const countries = await Country.find().lean();
+    const sortedCountries = [...countries].sort(
+      (a, b) => String(b.dialCode || '').replace(/\D/g, '').length - String(a.dialCode || '').replace(/\D/g, '').length
+    );
+
+    const lines = String(rawText || '')
+      .split(/[\r\n,;]+/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    let addedTotal = 0;
+    let duplicates = 0;
+    let invalid = 0;
+    const unmatched = [];
+    const perCountryMap = new Map();
+    const seen = new Set();
+
+    for (const line of lines) {
+      const cleaned = this.normalizePhoneNumber(line);
+      if (!/^\+\d{7,15}$/.test(cleaned)) {
+        invalid += 1;
+        continue;
+      }
+      if (seen.has(cleaned)) {
+        duplicates += 1;
+        continue;
+      }
+      seen.add(cleaned);
+
+      const digits = cleaned.slice(1);
+      const matchedCountry = sortedCountries.find((c) => {
+        const dial = String(c.dialCode || '').replace(/\D/g, '');
+        return dial && digits.startsWith(dial);
+      });
+
+      if (!matchedCountry) {
+        unmatched.push(cleaned);
+        continue;
+      }
+
+      const existing = await PhoneNumber.findOne({ number: cleaned }).lean();
+      if (existing) {
+        duplicates += 1;
+        continue;
+      }
+
+      await PhoneNumber.create({
+        number: cleaned,
+        countryId: matchedCountry._id,
+        provider,
+        capabilities: ['sms', 'whatsapp', 'telegram'],
+        supportedServices: ['whatsapp', 'telegram'],
+        status: 'available',
+      });
+
+      addedTotal += 1;
+      const key = String(matchedCountry._id);
+      if (!perCountryMap.has(key)) {
+        perCountryMap.set(key, { country: matchedCountry, count: 0 });
+      }
+      perCountryMap.get(key).count += 1;
+    }
+
+    return {
+      addedTotal,
+      duplicates,
+      invalid,
+      unmatched,
+      byCountry: Array.from(perCountryMap.values()),
+    };
+  }
 }
 
 module.exports = new NumberService();
