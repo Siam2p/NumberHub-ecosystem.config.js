@@ -201,14 +201,28 @@ const notifyUserNewMessage = async (telegramId, { from, to, body, otpCode, recei
   }
 
   try {
-    let text = `📞 *Number:* \`${to}\`\n`;
+    const escHtml = (v = '') =>
+      String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+    const { PhoneNumber, Country } = require('../models');
+    let flag = '📞';
+    try {
+      const pDoc = await PhoneNumber.findOne({ number: to }).select('countryId').lean();
+      if (pDoc?.countryId) {
+        const cDoc = await Country.findById(pDoc.countryId).select('flag').lean();
+        if (cDoc?.flag) flag = cDoc.flag;
+      }
+    } catch (_) {}
+
+    const displayNum = String(to || '').replace(/^\+/, '');
+    let text = `${flag} <b>Number:</b> <code>${escHtml(displayNum)}</code>\n`;
     if (otpCode) {
-      text += `🛡️ *OTP:* \`${otpCode}\`\n`;
+      text += `\n🛡️ <b>Code:</b> <code>${escHtml(otpCode)}</code>\n`;
     }
-    if (from) {
-      text += `👤 *From:* ${from}\n`;
+    if (body) {
+      text += `\n<blockquote>${escHtml(body)}</blockquote>\n`;
     }
-    text += `\n💬 ${body}`;
+    text += `\n✅ <b>Call Received Successfully.</b>`;
 
     const buttons = [];
     if (otpCode) {
@@ -216,6 +230,7 @@ const notifyUserNewMessage = async (telegramId, { from, to, body, otpCode, recei
         {
           text: `📋 ${otpCode}`,
           copy_text: { text: String(otpCode) },
+          style: 'primary',
         },
       ]);
     } else {
@@ -223,12 +238,13 @@ const notifyUserNewMessage = async (telegramId, { from, to, body, otpCode, recei
         {
           text: `📋 ${to}`,
           copy_text: { text: String(to) },
+          style: 'primary',
         },
       ]);
     }
 
     await bot.telegram.sendMessage(telegramId, text, {
-      parse_mode: 'Markdown',
+      parse_mode: 'HTML',
       ...Markup.inlineKeyboard(buttons),
     });
 

@@ -156,6 +156,10 @@ class AssignmentService {
       let newNumbers = [];
       let assignedProviderName = provider.name;
       try {
+        // Skip realtime allocation if this account already lacks permission
+        if (provider.name === 'IprnEliteProvider' && process.env.IPRN_ELITE_REALTIME !== 'true') {
+          throw new Error(`No available numbers in stock for ${country.name} right now. Please try another country.`);
+        }
         newNumbers = await provider.getAvailableNumbers(country.code, service, needed, {
           name: country.name,
           dialCode: country.dialCode,
@@ -164,8 +168,12 @@ class AssignmentService {
         if (availableNumbers.length > 0) {
           console.warn(`[Assignment] Could not fetch ${needed} extra number(s) from ${provider.name}: ${providerErr.message}. Proceeding with ${availableNumbers.length} stocked number(s).`);
         } else if (provider.name === 'IprnEliteProvider') {
-          console.error(`[Assignment] IPRN Elite allocation failed for ${country.name} (${country.code}): ${providerErr.message}`);
-          throw new Error(`No stocked numbers available for ${country.name}, and provider API returned: ${providerErr.message}`);
+          const msg = String(providerErr.message || '');
+          if (msg.includes('No permission for Realtime allocation') || msg.includes('No available numbers in stock')) {
+            throw new Error(`No available numbers in stock for ${country.name} right now. Please choose another country.`);
+          }
+          console.error(`[Assignment] IPRN Elite allocation failed for ${country.name} (${country.code}): ${msg}`);
+          throw new Error(`No stocked numbers available for ${country.name} right now.`);
         } else {
           console.warn(`[Assignment] Provider ${provider.name} failed (${providerErr.message}). Falling back to Decider provider.`);
           const DeciderProvider = require('../providers/DeciderProvider');

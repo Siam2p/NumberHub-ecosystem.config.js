@@ -511,17 +511,15 @@ const formatMultiNumbersCard = ({
   assignments = [],
   country,
   countryPrice = 0.15,
-  remainingBalance = null,
 }) => {
   const price = Number(countryPrice);
   const count = assignments.length || 1;
   const held = price * count;
-  let text = `${country?.flag || '🏳️'} *${country?.name || 'Country'}* 📱 Your numbers\n\n`;
-  text += `💲 $${price.toFixed(2)} per OTP, charged only when the code arrives.\n`;
-  text += `🔒 *$${held.toFixed(2)}* is held until then`;
-  if (remainingBalance !== null && remainingBalance !== undefined) {
-    text += ` · Balance: \`$${Number(remainingBalance).toFixed(2)}\``;
-  }
+  let text =
+    `${country?.flag || '🏳️'} *${country?.name || 'Country'}* 📱 Your numbers\n\n` +
+    `📋 Tap a number to copy it.\n` +
+    `🛡️ OTP will arrive here automatically.\n` +
+    `💲 $${price.toFixed(2)} per OTP, charged only when the code arrives. $${held.toFixed(2)} is held until then.`;
 
   const receivedLines = assignments
     .filter((a) => a.lastOtp || a.phoneNumberId?.lastOtp)
@@ -601,8 +599,25 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC', { isChange = f
   };
 
   // Allocate 2 random numbers per request — DO NOT deduct balance here!
-  // Balance is only held mentally and charged strictly when an OTP actually arrives.
-  const assignments = await assignmentService.assignBatch(user._id, countryCode, 'whatsapp', 2);
+  // Balance is only held and charged strictly when an OTP actually arrives.
+  let assignments;
+  try {
+    assignments = await assignmentService.assignBatch(user._id, countryCode, 'whatsapp', 2);
+  } catch (err) {
+    const activeCountries = await countryService.getActiveCountries();
+    const msg = `⚠️ *${err.message || `No numbers available for ${country.name} right now.`}*`;
+    try {
+      return await ctx.editMessageText(msg, {
+        parse_mode: 'Markdown',
+        ...countrySelectionGrid(activeCountries),
+      });
+    } catch (_) {
+      return ctx.reply(msg, {
+        parse_mode: 'Markdown',
+        ...countrySelectionGrid(activeCountries),
+      });
+    }
+  }
 
   const waStatusMap = await getWaStatusMapSafe(assignments);
   const cardText = formatMultiNumbersCard({

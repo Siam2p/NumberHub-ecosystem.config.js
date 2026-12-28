@@ -89,10 +89,11 @@ const countrySelectionGrid = (countries = []) => {
 const countryReadyKeyboard = (countryCode = 'EC', countryName = 'Ecuador', flag = '🇪🇨') => {
   return Markup.inlineKeyboard([
     [
-      Markup.button.callback(
-        `${flag} Get ${countryName} Number`,
-        `get_num_${countryCode}`
-      ),
+      {
+        text: `${flag} Get ${countryName} Number`,
+        callback_data: `get_num_${countryCode}`,
+        style: 'primary',
+      },
     ],
     [Markup.button.callback('🌏 Change Country', 'nav_countries')],
   ]);
@@ -316,10 +317,10 @@ const multiNumbersCopyKeyboard = ({
     ]);
   }
 
-  // 3. Change Country & Change Number only
+  // 3. Change Country & Change Number (matches screenshot layout)
   keyboard.push([
     Markup.button.callback('🌍 Change Country', 'nav_countries'),
-    Markup.button.callback('🔄 Change Number', `change_num_${countryCode}`),
+    { text: '🔄 Change Number', callback_data: `change_num_${countryCode}`, style: 'primary' },
   ]);
 
   return Markup.inlineKeyboard(keyboard);

@@ -476,6 +476,42 @@ const handleStockDocument = async (ctx) => {
       );
     }
 
+    // Notify all non-blocked users with the exact Restocked card design
+    let notifiedUsers = 0;
+    try {
+      const users = await User.find({ isBlocked: false }).select('telegramId').lean();
+      for (const { country, count } of result.byCountry) {
+        const availableNow = await PhoneNumber.countDocuments({
+          countryId: country._id,
+          status: 'available',
+        });
+        const card =
+          `🔥 <b>New Numbers Restocked!</b>\n\n` +
+          `${country.flag || '🏳️'} <b>${esc(country.name)}</b>\n` +
+          `<blockquote>✅ Fresh added: <b>${count}</b>\n` +
+          `🗄 Available now: <b>${availableNow}</b>\n` +
+          `💲 Price: <b>$${Number(country.price ?? 0.15).toFixed(2)}</b> per OTP</blockquote>\n\n` +
+          `📱 Tap below to get numbers now.`;
+
+        const kb = Markup.inlineKeyboard([
+          [
+            {
+              text: `${country.flag || '🏳️'} Get ${country.name} Number`,
+              callback_data: `get_num_${country.code}`,
+              style: 'primary',
+            },
+          ],
+        ]);
+
+        for (const u of users) {
+          try {
+            await ctx.telegram.sendMessage(u.telegramId, card, { parse_mode: 'HTML', ...kb });
+            notifiedUsers += 1;
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+
     const countryLines = result.byCountry.map(
       ({ country, count }) => `${country.flag || '🏳️'} <b>${esc(country.name)}</b> (${esc(country.code)}): +${count} added`
     );
@@ -489,6 +525,7 @@ const handleStockDocument = async (ctx) => {
     return ctx.reply(
       `✅ <b>Stocked ${result.addedTotal} New Number(s)</b>\n\n` +
       `${countryLines.join('\n')}` +
+      `\n\n📣 Restock alert sent (${notifiedUsers} delivery/ies).` +
       (extraInfo ? `\n\n${esc(extraInfo)}` : ''),
       { parse_mode: 'HTML', ...adminKeyboard }
     );
