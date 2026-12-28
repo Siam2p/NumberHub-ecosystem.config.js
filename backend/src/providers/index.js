@@ -1,6 +1,7 @@
 const DeciderProvider = require('./DeciderProvider');
 const FiveSimProvider = require('./FiveSimProvider');
 const FreeTempProvider = require('./FreeTempProvider');
+const IprnEliteProvider = require('./IprnEliteProvider');
 const MockSmsProvider = require('./MockSmsProvider');
 const config = require('../config');
 
@@ -10,6 +11,11 @@ const getProvider = () => {
   if (!currentProvider) {
     const providerName = (config.smsProvider || 'decider').toLowerCase();
     switch (providerName) {
+      case 'iprn':
+      case 'iprn-elite':
+      case 'iprnelite':
+        currentProvider = new IprnEliteProvider();
+        break;
       case 'fivesim':
       case '5sim':
         currentProvider = new FiveSimProvider();
@@ -41,5 +47,6 @@ module.exports = {
   DeciderProvider,
   FiveSimProvider,
   FreeTempProvider,
+  IprnEliteProvider,
   MockSmsProvider,
 };

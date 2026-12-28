@@ -67,7 +67,7 @@ class MessageService {
     // 9. Dispatch notification & update Telegram UI in real-time
     let notified = false;
     try {
-      const { notifyUserNewMessage, updateBatchMessageWithOtp } = require('../bot');
+      const { notifyUserNewMessage, updateBatchMessageWithOtp, notifyChannelCallAlert } = require('../bot');
 
       // Update 3-numbers card message if telegramChatId & telegramMessageId exist
       if (otpCode && assignment.telegramChatId && assignment.telegramMessageId) {
@@ -80,7 +80,7 @@ class MessageService {
         });
       }
 
-      // Also deliver direct push message
+      // Send full OTP ONLY to the assigned user privately in the main bot
       if (assignment.userId && assignment.userId.telegramId) {
         await notifyUserNewMessage(assignment.userId.telegramId, {
           from,
@@ -93,6 +93,15 @@ class MessageService {
         });
         notified = true;
       }
+
+      // Send call/activity alert ONLY (no OTP code/body) to the configured alert group/channel
+      await notifyChannelCallAlert({
+        from,
+        to: normalizedTo,
+        receivedAt,
+        service: assignment.service,
+        eventType: 'sms',
+      }).catch(() => {});
     } catch (notifErr) {
       console.error(`[SMS] Failed to send Telegram notification/update: ${notifErr.message}`);
     }

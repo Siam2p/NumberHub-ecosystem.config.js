@@ -47,12 +47,32 @@ const systemSettingSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    alertChannelId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     smsProvider: {
       type: String,
-      enum: ['decider', 'fivesim', 'freetemp', 'free', 'mock'],
+      enum: ['decider', 'fivesim', 'freetemp', 'free', 'mock', 'iprn', 'iprn-elite', 'iprnelite'],
       default: 'fivesim',
     },
     fiveSimApiKey: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    iprnEliteApiKey: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    iprnEliteApiUrl: {
+      type: String,
+      default: 'https://api.iprn-elite.com/v1.0',
+      trim: true,
+    },
+    iprnEliteTrunkId: {
       type: String,
       default: '',
       trim: true,

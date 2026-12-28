@@ -225,6 +225,55 @@ const notifyUserNewMessage = async (telegramId, { from, to, body, otpCode, recei
   }
 };
 
+/**
+ * Send call/activity received alert ONLY (NO OTP code or message body)
+ * to the configured alert group/channel (e.g. ALERT_CHANNEL_ID).
+ */
+const notifyChannelCallAlert = async ({ to, from = 'Unknown', receivedAt = new Date(), service = 'whatsapp', eventType = 'call' } = {}) => {
+  if (!bot || !isBotRunning) {
+    console.log('[Telegram Bot] Bot offline. Channel call alert skipped.');
+    return false;
+  }
+
+  let channelId = config.alertChannelId || process.env.ALERT_CHANNEL_ID || '';
+  try {
+    const mongoose = require('mongoose');
+    if (mongoose.connection.readyState === 1) {
+      const SystemSetting = require('../models/SystemSetting');
+      const setting = await SystemSetting.findOne({ key: 'payment_config' }).lean();
+      if (setting?.alertChannelId) channelId = setting.alertChannelId;
+    }
+  } catch (_) {}
+
+  if (!channelId) return false;
+
+  try {
+    const time = new Date(receivedAt).toLocaleTimeString();
+    const serviceName = String(service || 'whatsapp').toLowerCase() === 'telegram' ? 'Telegram' : 'WhatsApp';
+    const label = eventType === 'sms' ? 'SMS/Call Activity Received' : 'Call Received';
+
+    const text =
+      `📞 *${label}*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `📱 *Number:* \`${to}\`\n` +
+      `🌐 *Service:* *${serviceName}*\n` +
+      `👤 *From:* *${from}*\n` +
+      `🕒 *Time:* ${time}\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `_OTP is delivered privately in the main bot._`;
+
+    await bot.telegram.sendMessage(channelId, text, {
+      parse_mode: 'Markdown',
+    });
+
+    console.log(`[Telegram Bot] Call alert sent to channel ${channelId} for ${to}`);
+    return true;
+  } catch (err) {
+    console.error(`[Telegram Bot] Failed to send call alert to ${channelId}:`, err.message);
+    return false;
+  }
+};
+
 const getBotStatus = () => {
   return {
     configured: Boolean(config.botToken && config.botToken !== 'your_telegram_bot_token_here'),
@@ -236,6 +285,7 @@ module.exports = {
   initBot,
   updateBatchMessageWithOtp,
   notifyUserNewMessage,
+  notifyChannelCallAlert,
   getBotStatus,
   getBot: () => bot,
 };

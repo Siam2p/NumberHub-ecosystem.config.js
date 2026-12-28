@@ -109,12 +109,18 @@ class AssignmentService {
       const needed = count - availableNumbers.length;
       const provider = getProvider();
       let newNumbers = [];
+      let assignedProviderName = provider.name;
       try {
         newNumbers = await provider.getAvailableNumbers(country.code, service, needed);
       } catch (providerErr) {
+        if (provider.name === 'IprnEliteProvider') {
+          console.error(`[Assignment] IPRN Elite allocation failed: ${providerErr.message}`);
+          throw providerErr;
+        }
         console.warn(`[Assignment] Provider ${provider.name} failed (${providerErr.message}). Falling back to Decider provider.`);
         const DeciderProvider = require('../providers/DeciderProvider');
         const fallbackProvider = new DeciderProvider();
+        assignedProviderName = fallbackProvider.name;
         newNumbers = await fallbackProvider.getAvailableNumbers(country.code, service, needed);
       }
 
@@ -124,13 +130,15 @@ class AssignmentService {
           phone = await PhoneNumber.create({
             number: item.number,
             countryId: country._id,
-            provider: 'decider',
+            provider: assignedProviderName === 'DeciderProvider' ? 'decider' : assignedProviderName,
             providerNumberId: item.providerNumberId,
             capabilities: ['sms', service.toLowerCase()],
             supportedServices: ['whatsapp', 'telegram'],
             status: 'available',
           });
         } else {
+          phone.provider = assignedProviderName === 'DeciderProvider' ? 'decider' : assignedProviderName;
+          phone.providerNumberId = item.providerNumberId;
           phone.status = 'available';
           phone.currentAssignmentId = null;
           await phone.save();

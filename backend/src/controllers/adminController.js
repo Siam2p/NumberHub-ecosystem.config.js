@@ -208,9 +208,13 @@ class AdminController {
           network: 'TRC20 / BEP20',
           instructions: 'Send exact USDT to the Binance Pay ID, UID, or Address above, then tap Submit Binance Pay ID / TxID.',
           adminTelegramId: process.env.ADMIN_TELEGRAM_ID || '',
+          alertChannelId: process.env.ALERT_CHANNEL_ID || '',
           minDeposit: 0.5,
           smsProvider: process.env.SMS_PROVIDER || 'decider',
           fiveSimApiKey: process.env.FIVESIM_API_KEY || '',
+          iprnEliteApiKey: process.env.IPRN_ELITE_API_KEY || '',
+          iprnEliteApiUrl: process.env.IPRN_ELITE_API_URL || 'https://api.iprn-elite.com/v1.0',
+          iprnEliteTrunkId: process.env.IPRN_ELITE_TRUNK_ID || '',
         });
       }
       res.status(200).json({ success: true, paymentSettings: setting });
@@ -229,9 +233,13 @@ class AdminController {
         network,
         instructions,
         adminTelegramId,
+        alertChannelId,
         minDeposit,
         smsProvider,
         fiveSimApiKey,
+        iprnEliteApiKey,
+        iprnEliteApiUrl,
+        iprnEliteTrunkId,
       } = req.body;
 
       const update = {
@@ -245,14 +253,32 @@ class AdminController {
         minDeposit: Number(minDeposit) || 0.5,
       };
 
+      if (alertChannelId !== undefined) {
+        update.alertChannelId = alertChannelId;
+        config.alertChannelId = alertChannelId;
+      }
+
       if (smsProvider) {
         update.smsProvider = smsProvider;
+        config.smsProvider = smsProvider;
         try {
           const { setProvider } = require('../providers');
           setProvider(null);
         } catch (_) {}
       }
       if (fiveSimApiKey !== undefined) update.fiveSimApiKey = fiveSimApiKey;
+      if (iprnEliteApiKey !== undefined) {
+        update.iprnEliteApiKey = iprnEliteApiKey;
+        config.iprnEliteApiKey = iprnEliteApiKey;
+      }
+      if (iprnEliteApiUrl !== undefined) {
+        update.iprnEliteApiUrl = iprnEliteApiUrl;
+        config.iprnEliteApiUrl = iprnEliteApiUrl;
+      }
+      if (iprnEliteTrunkId !== undefined) {
+        update.iprnEliteTrunkId = iprnEliteTrunkId;
+        config.iprnEliteTrunkId = iprnEliteTrunkId;
+      }
       if (req.body.aiEnabled !== undefined) update.aiEnabled = Boolean(req.body.aiEnabled);
       if (req.body.aiProvider !== undefined) update.aiProvider = req.body.aiProvider;
       if (req.body.geminiApiKey !== undefined) update.geminiApiKey = req.body.geminiApiKey;

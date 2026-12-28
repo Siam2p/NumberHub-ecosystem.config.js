@@ -281,11 +281,96 @@ const handleHelp = async (ctx) => {
 };
 
 /**
- * Schedule automated OTP delivery after ~5–7 seconds
+ * Schedule automated OTP polling (real providers like IPRN Elite)
+ * or simulated delivery (mock/decider/freetemp providers)
  */
 const scheduleOtpDelivery = (chatId, messageId, assignmentId, phone, country, countryPrice, userBalance) => {
   if (activeOtpTimers.has(phone.number)) {
     clearTimeout(activeOtpTimers.get(phone.number));
+  }
+
+  const provider = getProvider();
+  const isLivePollingProvider = provider.name === 'IprnEliteProvider' && typeof provider.checkOrder === 'function';
+
+  if (isLivePollingProvider) {
+    let attempts = 0;
+    const maxAttempts = 36; // 36 * 5s = 3 minutes
+
+    const pollOnce = async () => {
+      try {
+        attempts += 1;
+        const freshAssignment = await assignmentService.getAssignmentById(assignmentId);
+        if (!freshAssignment || freshAssignment.status !== 'active' || freshAssignment.lastOtp) {
+          activeOtpTimers.delete(phone.number);
+          return;
+        }
+
+        const check = await provider.checkOrder(phone.providerNumberId, phone.number);
+        if (check?.isReceived && check.smsBody) {
+          activeOtpTimers.delete(phone.number);
+          const otpCode = check.otpCode || provider.extractOtp(check.smsBody) || 'N/A';
+
+          await messageService.processInboundMessage({
+            providerMessageId: `iprn_${phone.providerNumberId || phone.number}_${Date.now()}`,
+            from: 'WhatsApp',
+            to: phone.number,
+            body: check.smsBody,
+            receivedAt: new Date(),
+          });
+
+          const { getBot } = require('./index');
+          const bot = getBot();
+          if (bot && chatId && messageId) {
+            const updatedCard = formatSingleNumberCard({
+              number: phone.number,
+              country,
+              countryPrice,
+              remainingBalance: userBalance,
+              otpCode,
+              receivedAt: new Date(),
+            });
+
+            await bot.telegram.editMessageText(
+              chatId,
+              messageId,
+              null,
+              updatedCard,
+              {
+                parse_mode: 'Markdown',
+                ...singleWhatsAppNumberKeyboard({
+                  numberId: phone._id,
+                  number: phone.number,
+                  otpCode,
+                  countryCode: country.code,
+                }),
+              }
+            );
+            console.log(`[Bot] Delivered live IPRN Elite OTP ${otpCode} to ${phone.number}`);
+          }
+          return;
+        }
+
+        if (attempts < maxAttempts && check?.status !== 'TIMEOUT') {
+          const timer = setTimeout(pollOnce, 5000);
+          activeOtpTimers.set(phone.number, timer);
+        } else {
+          activeOtpTimers.delete(phone.number);
+          console.log(`[Bot] Stopped polling IPRN Elite for ${phone.number} after ${attempts} attempts.`);
+        }
+      } catch (err) {
+        console.warn(`[Bot] Error polling IPRN Elite for ${phone.number}: ${err.message}`);
+        if (attempts < maxAttempts) {
+          const timer = setTimeout(pollOnce, 5000);
+          activeOtpTimers.set(phone.number, timer);
+        } else {
+          activeOtpTimers.delete(phone.number);
+        }
+      }
+    };
+
+    const initialTimer = setTimeout(pollOnce, 5000);
+    activeOtpTimers.set(phone.number, initialTimer);
+    return;
   }
 
   const timer = setTimeout(async () => {
@@ -296,7 +381,6 @@ const scheduleOtpDelivery = (chatId, messageId, assignmentId, phone, country, co
       if (!freshAssignment || freshAssignment.status !== 'active') return;
       if (freshAssignment.lastOtp) return;
 
-      const provider = getProvider();
       const otpData = provider.generateOtp('whatsapp');
 
       await messageService.processInboundMessage({
@@ -623,7 +707,20 @@ const registerCallbacks = (bot) => {
       };
 
       const provider = getProvider();
-      const otpData = provider.generateOtp('whatsapp');
+      let otpData;
+
+      if (provider.name === 'IprnEliteProvider' && typeof provider.checkOrder === 'function') {
+        const check = await provider.checkOrder(phone.providerNumberId, phone.number);
+        if (!check?.isReceived || !check.smsBody) {
+          return ctx.answerCbQuery('⏳ SMS এখনো আসেনি, কিছুক্ষণ পর আবার চেষ্টা করুন।', { show_alert: true });
+        }
+        otpData = {
+          code: check.otpCode || provider.extractOtp(check.smsBody) || 'N/A',
+          message: check.smsBody,
+        };
+      } else {
+        otpData = provider.generateOtp('whatsapp');
+      }
 
       await ctx.answerCbQuery(`✅ OTP Received: ${otpData.code}`, { show_alert: true });
 
@@ -680,14 +777,33 @@ const registerCallbacks = (bot) => {
         flag: countryDoc?.flag,
       };
 
+      const provider = getProvider();
+      let otpCode = assignment.lastOtp || phone.lastOtp;
+      let receivedAt = assignment.lastOtpReceivedAt;
+
+      if (!otpCode && provider.name === 'IprnEliteProvider' && typeof provider.checkOrder === 'function') {
+        const check = await provider.checkOrder(phone.providerNumberId, phone.number).catch(() => null);
+        if (check?.isReceived && check.smsBody) {
+          otpCode = check.otpCode || provider.extractOtp(check.smsBody) || 'N/A';
+          receivedAt = new Date();
+          await messageService.processInboundMessage({
+            providerMessageId: `iprn_${phone.providerNumberId || phone.number}_${Date.now()}`,
+            from: 'WhatsApp',
+            to: phone.number,
+            body: check.smsBody,
+            receivedAt,
+          });
+        }
+      }
+
       const card = formatSingleNumberCard({
         number: phone.number,
         country,
         countryPrice: price,
         remainingBalance: user.balance,
-        otpCode: assignment.lastOtp || phone.lastOtp,
+        otpCode,
         waitingSeconds: 5,
-        receivedAt: assignment.lastOtpReceivedAt,
+        receivedAt,
       });
 
       await ctx.editMessageText(card, {
@@ -695,7 +811,7 @@ const registerCallbacks = (bot) => {
         ...singleWhatsAppNumberKeyboard({
           numberId: phone._id,
           number: phone.number,
-          otpCode: assignment.lastOtp || phone.lastOtp,
+          otpCode,
           countryCode: country.code,
         }),
       });
