@@ -18,6 +18,7 @@ const numberService = require('../services/numberService');
 const assignmentService = require('../services/assignmentService');
 const messageService = require('../services/messageService');
 const aiService = require('../services/aiService');
+const whatsappCheckerService = require('../services/whatsappCheckerService');
 const { getProvider } = require('../providers');
 const Payment = require('../models/Payment');
 const User = require('../models/User');
@@ -31,6 +32,11 @@ const activeOtpTimers = new Map();
 const userAwaitingTxId = new Map();
 // Map of userId -> boolean awaiting custom deposit amount
 const userAwaitingCustomAmount = new Map();
+// Set of telegramIds awaiting WhatsApp phone number for pairing code
+const pendingWsPairing = new Set();
+
+const escapeHtml = (v = '') =>
+  String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /**
  * Format the single WhatsApp number card with OTP waiting / countdown or received display
@@ -158,43 +164,112 @@ const { Assignment, Message } = require('../models');
 const config = require('../config');
 
 /**
- * "💬 Connect WS" handler — shows real active provider & live connection status
+ * "💬 Connect WS" handler — per-user WhatsApp Checker Pairing Code linking
  */
 const handleConnectWs = async (ctx) => {
-  const provider = getProvider();
-  const isIprn = provider.name === 'IprnEliteProvider';
-  let statusLine = '🟢 Connected & Active';
-  let extraLine = '';
+  const user = ctx.state.user;
+  const userKey = String(user?.telegramId || ctx.from?.id || '');
+  const keyboard = getUserKeyboard(user);
 
-  if (isIprn) {
-    try {
-      const trunks = await provider.getTrunks();
-      const trunkCount = trunks?.trunk_list?.length || 0;
-      const liveCalls = await provider.getLiveCalls().catch(() => null);
-      const activeCallsCount = Array.isArray(liveCalls)
-        ? liveCalls.length
-        : (liveCalls?.live_call_list?.length || 0);
-      statusLine = `🟢 Connected (${trunkCount} SMS trunk${trunkCount === 1 ? '' : 's'})`;
-      extraLine = `• *Live Voice Calls:* ${activeCallsCount}\n`;
-    } catch (err) {
-      statusLine = `🟡 API Error: ${String(err.message || '').replace(/[_*`[\]]/g, ' ').slice(0, 80)}`;
+  try {
+    if (whatsappCheckerService.isConnected(userKey)) {
+      const status = whatsappCheckerService.getStatus(userKey);
+      return ctx.reply(
+        `🟢 *WhatsApp Checker Connected*\n\n` +
+          `📱 Linked Account: \`${status.phone || 'Active'}\`\n\n` +
+          `Numbers you receive are automatically checked:\n` +
+          `🔴 = WhatsApp already open\n` +
+          `🟢 = Clean (no WhatsApp)`,
+        {
+          parse_mode: 'Markdown',
+          ...Markup.inlineKeyboard([
+            [
+              Markup.button.callback('🔄 Refresh Status', 'ws_status'),
+              Markup.button.callback('🔌 Disconnect WS', 'ws_disconnect'),
+            ],
+          ]),
+        }
+      );
     }
+
+    pendingWsPairing.add(userKey);
+    return ctx.reply(
+      `🟢 Send your WhatsApp number with country code.`,
+      { ...keyboard }
+    );
+  } catch (err) {
+    console.error('[Bot] Connect WS error:', err);
+    return ctx.reply(`⚠️ Failed to start WhatsApp Checker: ${err.message}`, {
+      ...keyboard,
+    });
+  }
+};
+
+/**
+ * Middleware: handles phone number reply after user clicks "Connect WS"
+ */
+const handlePendingWsPairingText = async (ctx, next) => {
+  const user = ctx.state?.user;
+  const userKey = String(user?.telegramId || ctx.from?.id || '');
+  if (!userKey || !pendingWsPairing.has(userKey)) {
+    return next();
   }
 
-  const alertChannel = config.alertChannelId || process.env.ALERT_CHANNEL_ID || 'Not set';
-  const text =
-    `💬 *Provider & Connection Status*\n` +
-    `━━━━━━━━━━━━━━━━━━━━\n` +
-    `• *Status:* ${statusLine}\n` +
-    `• *Provider:* ${provider.name}\n` +
-    `• *Backend Port:* ${config.port}\n` +
-    extraLine +
-    `• *Call Alert Group:* \`${alertChannel}\`\n` +
-    `• *OTP Polling:* ${isIprn ? 'Live API (calls 2s · SMS 5s)' : 'Simulated (~6s)'}\n` +
-    `━━━━━━━━━━━━━━━━━━━━\n` +
-    `_Incoming OTPs appear privately in this bot; call alerts go to your alert group._`;
+  const text = String(ctx.message?.text || '').trim();
+  if (!text || text.startsWith('/')) {
+    pendingWsPairing.delete(userKey);
+    return next();
+  }
 
-  return ctx.reply(text, { parse_mode: 'Markdown', ...getUserKeyboard(ctx.state.user) });
+  const digits = text.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15) {
+    await ctx.reply(
+      '⚠️ Please send a valid WhatsApp number with country code (7–15 digits, e.g. `8801712345678`).',
+      { parse_mode: 'Markdown', ...getUserKeyboard(user) }
+    );
+    return;
+  }
+
+  pendingWsPairing.delete(userKey);
+  await ctx.reply('⏳ Generating WhatsApp Pairing Code...');
+
+  try {
+    const result = await whatsappCheckerService.requestPairingCode(userKey, digits, {
+      onConnected: async (status) => {
+        await ctx.telegram
+          .sendMessage(
+            userKey,
+            `🟢 <b>WhatsApp Checker Linked &amp; Connected!</b>\n📱 Account: <code>${escapeHtml(status.phone || digits)}</code>\n\nNow incoming numbers will be marked:\n🔴 WhatsApp Active\n🟢 Clean (No WhatsApp)`,
+            { parse_mode: 'HTML' }
+          )
+          .catch(() => {});
+      },
+    });
+    if (result.alreadyConnected) {
+      await ctx.reply(
+        `🟢 *WhatsApp Checker Connected* (\`${result.phone || digits}\`)`,
+        { parse_mode: 'Markdown', ...getUserKeyboard(user) }
+      );
+      return;
+    }
+
+    const code = String(result.pairingCode || '');
+    const formatted = code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+    await ctx.reply(
+      `🔑 <b>WhatsApp Pairing Code:</b> <code>${escapeHtml(formatted)}</code>\n\n` +
+        `Open WhatsApp → <b>Linked Devices</b> → <b>Link a Device</b> → <b>Link with phone number instead</b> and enter this code.\n\n` +
+        `After linking:\n🔴 = WhatsApp Active\n🟢 = Clean (No WhatsApp)`,
+      {
+        parse_mode: 'HTML',
+        ...Markup.inlineKeyboard([
+          [{ text: `📋 ${formatted}`, copy_text: { text: code }, style: 'primary' }],
+          [Markup.button.callback('🔄 Check Status', 'ws_status')],
+        ]),
+      }
+    );
+  } catch (err) {
+    await ctx.reply(`⚠️ Failed to generate pairing code: ${err.message}`, getUserKeyboard(user));
+  }
 };
 
 /**
@@ -371,7 +446,7 @@ const scheduleOtpDelivery = (chatId, messageId, assignmentId, phone, country, co
 
   if (isLivePollingProvider) {
     let attempts = 0;
-    const maxAttempts = 36; // 36 * 5s = 3 minutes
+    const maxAttempts = 90; // 90 * 2s = 3 minutes fast polling
 
     const pollOnce = async () => {
       try {
@@ -386,49 +461,25 @@ const scheduleOtpDelivery = (chatId, messageId, assignmentId, phone, country, co
         if (check?.isReceived && check.smsBody) {
           activeOtpTimers.delete(phone.number);
           const otpCode = check.otpCode || provider.extractOtp(check.smsBody) || 'N/A';
+          const deterministicId = String(
+            check.raw?.id || check.raw?.message_id || `iprn_${phone.providerNumberId || phone.number}_${otpCode}`
+          );
 
+          // messageService updates the 2-number batch card AND sends the exact Screenshot 4 copyable OTP card!
           await messageService.processInboundMessage({
-            providerMessageId: `iprn_${phone.providerNumberId || phone.number}_${Date.now()}`,
+            providerMessageId: deterministicId,
             from: 'WhatsApp',
             to: phone.number,
             body: check.smsBody,
             receivedAt: new Date(),
           });
 
-          const { getBot } = require('./index');
-          const bot = getBot();
-          if (bot && chatId && messageId) {
-            const updatedCard = formatSingleNumberCard({
-              number: phone.number,
-              country,
-              countryPrice,
-              remainingBalance: userBalance,
-              otpCode,
-              receivedAt: new Date(),
-            });
-
-            await bot.telegram.editMessageText(
-              chatId,
-              messageId,
-              null,
-              updatedCard,
-              {
-                parse_mode: 'Markdown',
-                ...singleWhatsAppNumberKeyboard({
-                  numberId: phone._id,
-                  number: phone.number,
-                  otpCode,
-                  countryCode: country.code,
-                }),
-              }
-            );
-            console.log(`[Bot] Delivered live IPRN Elite OTP ${otpCode} to ${phone.number}`);
-          }
+          console.log(`[Bot] Delivered live IPRN Elite OTP ${otpCode} to ${phone.number}`);
           return;
         }
 
         if (attempts < maxAttempts && check?.status !== 'TIMEOUT') {
-          const timer = setTimeout(pollOnce, 5000);
+          const timer = setTimeout(pollOnce, 2000);
           activeOtpTimers.set(phone.number, timer);
         } else {
           activeOtpTimers.delete(phone.number);
@@ -437,7 +488,7 @@ const scheduleOtpDelivery = (chatId, messageId, assignmentId, phone, country, co
       } catch (err) {
         console.warn(`[Bot] Error polling IPRN Elite for ${phone.number}: ${err.message}`);
         if (attempts < maxAttempts) {
-          const timer = setTimeout(pollOnce, 5000);
+          const timer = setTimeout(pollOnce, 2000);
           activeOtpTimers.set(phone.number, timer);
         } else {
           activeOtpTimers.delete(phone.number);
@@ -445,7 +496,7 @@ const scheduleOtpDelivery = (chatId, messageId, assignmentId, phone, country, co
       }
     };
 
-    const initialTimer = setTimeout(pollOnce, 5000);
+    const initialTimer = setTimeout(pollOnce, 2000);
     activeOtpTimers.set(phone.number, initialTimer);
     return;
   }
@@ -532,14 +583,27 @@ const formatMultiNumbersCard = ({
   return text;
 };
 
-const getWaStatusMapSafe = async (assignments = []) => {
+const getWaStatusMapSafe = async (assignments = [], userKey = null) => {
   try {
-    const whatsappCheckerService = require('../services/whatsappCheckerService');
-    if (!whatsappCheckerService.isConnected('admin')) return null;
+    const key = userKey ? String(userKey) : null;
+    if (key && !whatsappCheckerService.isConnected(key) && whatsappCheckerService.hasSavedSession(key)) {
+      await whatsappCheckerService.connect(key).catch(() => {});
+      for (let i = 0; i < 6; i++) {
+        if (whatsappCheckerService.isConnected(key)) break;
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+    const checkerKey =
+      key && whatsappCheckerService.isConnected(key)
+        ? key
+        : whatsappCheckerService.isConnected('admin')
+        ? 'admin'
+        : null;
+    if (!checkerKey) return null;
     const nums = assignments.map((a) => a.phoneNumberId?.number).filter(Boolean);
     if (!nums.length) return null;
     return await Promise.race([
-      whatsappCheckerService.checkRawNumbers('admin', nums),
+      whatsappCheckerService.checkRawNumbers(checkerKey, nums),
       new Promise((_, reject) => setTimeout(() => reject(new Error('WA timeout')), 4000)),
     ]);
   } catch (_) {
@@ -592,20 +656,29 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC', { isChange = f
 
   const country = {
     ...provider.getCountryConfig(countryCode),
+    code: countryDoc.code || String(countryCode).toUpperCase(),
     name: countryDoc.name,
     flag: countryDoc.flag,
     dialCode: countryDoc.dialCode,
     price,
   };
 
-  // Allocate 2 random numbers per request — DO NOT deduct balance here!
+  // Allocate 2 random unused numbers per request — DO NOT deduct balance here!
   // Balance is only held and charged strictly when an OTP actually arrives.
   let assignments;
   try {
-    assignments = await assignmentService.assignBatch(user._id, countryCode, 'whatsapp', 2);
+    assignments = await assignmentService.assignBatch(user._id, country.code, 'whatsapp', 2);
   } catch (err) {
+    const msg = `⚠️ *${err.message || `No unused numbers available for ${country.name} right now.`}*`;
+    if (isChange) {
+      return ctx.reply(msg, {
+        parse_mode: 'Markdown',
+        ...Markup.inlineKeyboard([
+          [Markup.button.callback('🌍 Change Country', 'nav_countries')],
+        ]),
+      });
+    }
     const activeCountries = await countryService.getActiveCountries();
-    const msg = `⚠️ *${err.message || `No numbers available for ${country.name} right now.`}*`;
     try {
       return await ctx.editMessageText(msg, {
         parse_mode: 'Markdown',
@@ -619,7 +692,7 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC', { isChange = f
     }
   }
 
-  const waStatusMap = await getWaStatusMapSafe(assignments);
+  const waStatusMap = await getWaStatusMapSafe(assignments, user.telegramId || ctx.from?.id);
   const cardText = formatMultiNumbersCard({
     assignments,
     country,
@@ -672,41 +745,15 @@ const handleOtpInput = async (ctx, otpCode) => {
 
     const target = activeAssignments.find((a) => !a.lastOtp) || activeAssignments[0];
     const phoneNum = target.phoneNumberId?.number;
-    const country = target.phoneNumberId?.countryId || getProvider().getCountryConfig(user.selectedCountryCode);
 
-    await assignmentService.recordOtpForNumber(phoneNum, otpCode, `Manual OTP: ${otpCode}`);
-
-    if (target.telegramMessageId && target.telegramChatId) {
-      try {
-        const cardText = formatSingleNumberCard({
-          number: phoneNum,
-          country,
-          otpCode,
-          receivedAt: new Date(),
-        });
-
-        await ctx.telegram.editMessageText(
-          target.telegramChatId,
-          target.telegramMessageId,
-          null,
-          cardText,
-          {
-            parse_mode: 'Markdown',
-            ...singleWhatsAppNumberKeyboard({
-              numberId: target.phoneNumberId?._id,
-              number: phoneNum,
-              otpCode,
-              countryCode: country.code,
-            }),
-          }
-        );
-      } catch (e) {}
-    }
-
-    return ctx.reply(
-      `✅ *OTP \`${otpCode}\` attached to \`${phoneNum}\`!*\nIt is displayed below your number.`,
-      { parse_mode: 'Markdown' }
-    );
+    await messageService.processInboundMessage({
+      providerMessageId: `manual_${target._id}_${otpCode}`,
+      from: 'WhatsApp',
+      to: phoneNum,
+      body: `Manual OTP: ${otpCode}`,
+      receivedAt: new Date(),
+    });
+    return;
   } catch (err) {
     console.error('[Bot] handleOtpInput error:', err);
     return ctx.reply('⚠️ Error attaching OTP.');
@@ -1118,6 +1165,34 @@ const registerCallbacks = (bot) => {
     return ctx.editMessageText('ℹ️ *Release cancelled.*', { parse_mode: 'Markdown' });
   });
 
+  // 13c. WhatsApp Checker per-user session actions
+  bot.action('ws_status', async (ctx) => {
+    try {
+      const userKey = String(ctx.state.user?.telegramId || ctx.from?.id || '');
+      if (whatsappCheckerService.isConnected(userKey)) {
+        const st = whatsappCheckerService.getStatus(userKey);
+        await ctx.answerCbQuery(`🟢 Connected (${st.phone || 'Active'})`, { show_alert: true });
+      } else {
+        await ctx.answerCbQuery('🔴 Not connected yet. Enter the pairing code in WhatsApp.', { show_alert: true });
+      }
+    } catch (err) {
+      await ctx.answerCbQuery(`⚠️ ${err.message}`, { show_alert: true });
+    }
+  });
+
+  bot.action('ws_disconnect', async (ctx) => {
+    try {
+      const userKey = String(ctx.state.user?.telegramId || ctx.from?.id || '');
+      await whatsappCheckerService.disconnect(userKey);
+      await ctx.answerCbQuery('🔌 WhatsApp Checker disconnected.', { show_alert: true });
+      return ctx.editMessageText('🔴 *WhatsApp Checker disconnected.*\nTap *💬 Connect WS* anytime to link again.', {
+        parse_mode: 'Markdown',
+      });
+    } catch (err) {
+      await ctx.answerCbQuery(`⚠️ ${err.message}`, { show_alert: true });
+    }
+  });
+
   // 14. ADMIN TELEGRAM APPROVAL: Approve Deposit (atomic & synced across ALL admins)
   bot.action(/^admin_approve_pay_([a-f0-9]{24})$/, async (ctx) => {
     try {
@@ -1375,6 +1450,7 @@ module.exports = {
   handleGetNumber,
   handleCountries,
   handleConnectWs,
+  handlePendingWsPairingText,
   handleTodayCalls,
   handleTotalCalls,
   handleBalance,

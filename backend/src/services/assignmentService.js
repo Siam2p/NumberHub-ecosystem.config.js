@@ -91,6 +91,14 @@ class AssignmentService {
       await this.releaseBatch(user._id, user.activeBatchId).catch(() => {});
     }
 
+    // Also permanently exclude ANY number that has ever been assigned/shown to ANY user
+    const historicalIds = await Assignment.find({
+      phoneNumberId: { $ne: null },
+    }).distinct('phoneNumberId');
+    historicalIds.forEach((id) => {
+      if (id) excludeIds.add(String(id));
+    });
+
     const code = (countryCode || 'EC').toUpperCase();
     let country = await Country.findOne({ code });
     if (!country) {
@@ -135,21 +143,9 @@ class AssignmentService {
       _id: { $in: sampledDocs.map((d) => d._id) },
     });
 
-    // 2. If user exhausted exclusions in a stocked country, wrap around to any available stocked number first
-    if (availableNumbers.length < count && excludedObjectIds.length > 0) {
-      const fallbackSample = await PhoneNumber.aggregate([
-        { $match: baseQuery },
-        { $sample: { size: count } },
-      ]);
-      const existingIds = new Set(availableNumbers.map((d) => String(d._id)));
-      const extraDocs = await PhoneNumber.find({
-        _id: { $in: fallbackSample.map((d) => d._id).filter((id) => !existingIds.has(String(id))) },
-      });
-      availableNumbers = [...availableNumbers, ...extraDocs].slice(0, count);
-    }
-
-    // 3. Only query the live provider if DB stock is still fewer than needed
-    const totalCountryStock = await PhoneNumber.countDocuments({ countryId: country._id, status: 'available' });
+    // 2. Never wrap around to previously shown numbers — once shown in the bot, a number must NOT return.
+    // 3. Only query the live provider if DB stock has no fresh unused numbers left.
+    const totalCountryStock = await PhoneNumber.countDocuments(matchStage);
     if (availableNumbers.length < count && totalCountryStock === 0) {
       const needed = count - availableNumbers.length;
       const provider = getProvider();
@@ -337,18 +333,26 @@ class AssignmentService {
   }
 
   /**
-   * Release an entire batch
+   * Release an entire batch.
+   * Previously shown numbers are permanently marked `shown_used` (or `otp_used` if they received an OTP)
+   * so they are NEVER shown again in the bot.
    */
-  async releaseBatch(userId, batchId) {
+  async releaseBatch(userId, batchId, { restoreToAvailable = false } = {}) {
     const assignments = await Assignment.find({ userId, batchId, status: 'active' });
     for (const a of assignments) {
       a.status = 'released';
       a.releasedAt = new Date();
-      a.releasedReason = 'user_released';
+      a.releasedReason = 'user_changed_number';
       await a.save();
 
+      const nextStatus = restoreToAvailable
+        ? 'available'
+        : a.lastOtp
+        ? 'otp_used'
+        : 'shown_used';
+
       await PhoneNumber.findByIdAndUpdate(a.phoneNumberId, {
-        $set: { status: 'available', currentAssignmentId: null },
+        $set: { status: nextStatus, currentAssignmentId: null },
       });
     }
 
@@ -357,9 +361,10 @@ class AssignmentService {
   }
 
   /**
-   * Release an active assignment
+   * Release an active assignment.
+   * Permanently marks the number `shown_used` (or `otp_used` if OTP arrived) unless restoreToAvailable is true.
    */
-  async releaseAssignment(assignmentId, { reason = 'user_released', userId = null } = {}) {
+  async releaseAssignment(assignmentId, { reason = 'user_released', userId = null, restoreToAvailable = false } = {}) {
     const query = { _id: assignmentId, status: 'active' };
     if (userId) {
       query.userId = userId;
@@ -375,10 +380,16 @@ class AssignmentService {
     assignment.releasedReason = reason;
     await assignment.save();
 
+    const nextStatus = restoreToAvailable
+      ? 'available'
+      : assignment.lastOtp
+      ? 'otp_used'
+      : 'shown_used';
+
     const phone = await PhoneNumber.findByIdAndUpdate(
       assignment.phoneNumberId,
       {
-        $set: { status: 'available', currentAssignmentId: null },
+        $set: { status: nextStatus, currentAssignmentId: null },
       },
       { new: true }
     );

@@ -8,6 +8,7 @@ const {
   handleGetNumber,
   handleCountries,
   handleConnectWs,
+  handlePendingWsPairingText,
   handleTodayCalls,
   handleTotalCalls,
   handleBalance,
@@ -114,8 +115,8 @@ const initBot = async () => {
     // Listen to .txt document uploads for admin bulk number stocking
     bot.on('document', handleStockDocument);
 
-    // Handle pending admin text prompts (e.g. Add Country), then standard text / AI messages LAST
-    bot.on('text', handleAdminPendingText, handleTextMessage);
+    // Handle pending admin text prompts (e.g. Add Country), WhatsApp pairing phone input, then standard text / AI messages LAST
+    bot.on('text', handleAdminPendingText, handlePendingWsPairingText, handleTextMessage);
 
     // Verify connection and register Telegram Menu Button commands
     const botInfo = await bot.telegram.getMe();

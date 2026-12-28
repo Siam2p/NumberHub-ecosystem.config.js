@@ -440,6 +440,17 @@ class IprnEliteProvider extends BaseProvider {
   }
 
   /**
+   * Fetch Voice CDR list (call history / transcripts / recordings)
+   */
+  async getCdrList(filter = {}, page = 1, perPage = 15) {
+    return this.rpc('cdr_full:get_list', {
+      filter,
+      page,
+      per_page: perPage,
+    });
+  }
+
+  /**
    * BaseProvider compliance: getAvailableNumbers
    */
   async getAvailableNumbers(countryCode = 'EC', service = 'whatsapp', count = 1, countryMeta = null) {
@@ -500,16 +511,17 @@ class IprnEliteProvider extends BaseProvider {
   extractOtp(messageBody = '') {
     if (!messageBody || typeof messageBody !== 'string') return null;
 
-    // Pattern 1: WhatsApp style 3-3 digit code (e.g. 482-195)
-    const matchHyphen = messageBody.match(/\b(\d{3})-(\d{3})\b/);
+    // Pattern 1: WhatsApp style 3-3 digit code (e.g. 482-195 or 482 195)
+    const matchHyphen = messageBody.match(/\b(\d{3})[-\s](\d{3})\b/);
     if (matchHyphen) {
       return `${matchHyphen[1]}${matchHyphen[2]}`;
     }
 
-    // Pattern 2: Explicit prefix like "code: 123456"
-    const matchPrefix = messageBody.match(/(?:code|otp|código|pin)[:\s]+([0-9]{4,8})\b/i);
+    // Pattern 2: Explicit prefix like "code: 123456" or "verification code is 8 4 5 7 0 4"
+    const matchPrefix = messageBody.match(/(?:code|otp|código|pin)(?:\s+is)?[:\s]+([0-9][0-9\s-]{3,11}[0-9])\b/i);
     if (matchPrefix) {
-      return matchPrefix[1];
+      const compact = matchPrefix[1].replace(/[\s-]+/g, '');
+      if (/^\d{4,8}$/.test(compact)) return compact;
     }
 
     // Pattern 3: Standalone 4 to 8 digit number
