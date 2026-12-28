@@ -41,10 +41,13 @@ class IprnLivePoller {
   _parseRows(rawResult) {
     if (!rawResult) return [];
     if (Array.isArray(rawResult)) return rawResult;
-    if (Array.isArray(rawResult.list)) return rawResult.list;
-    if (Array.isArray(rawResult.data)) return rawResult.data;
+    if (Array.isArray(rawResult.mdr_full_list)) return rawResult.mdr_full_list;
+    if (Array.isArray(rawResult.cdr_full_list)) return rawResult.cdr_full_list;
     if (Array.isArray(rawResult.live_call_list)) return rawResult.live_call_list;
     if (Array.isArray(rawResult.mdr_list)) return rawResult.mdr_list;
+    if (Array.isArray(rawResult.cdr_list)) return rawResult.cdr_list;
+    if (Array.isArray(rawResult.list)) return rawResult.list;
+    if (Array.isArray(rawResult.data)) return rawResult.data;
     if (Array.isArray(rawResult.rows)) return rawResult.rows;
     if (typeof rawResult === 'string') {
       // CSV fallback parser
@@ -155,12 +158,14 @@ class IprnLivePoller {
       const activeCount = await Assignment.countDocuments({ status: 'active' });
       if (activeCount === 0) return;
 
-      const endDate = new Date();
-      const startDate = new Date(Date.now() - 10 * 60 * 1000);
+      // Stay strictly under IPRN Elite's 2-day max interval (24h window centered on now)
+      const startDate = new Date(Date.now() - 12 * 60 * 60 * 1000);
+      const endDate = new Date(Date.now() + 12 * 60 * 60 * 1000);
+      const fmt = (d) => d.toISOString().replace(/\.\d{3}Z$/, '');
       const result = await provider.getMdrList(
         {
-          start_date: startDate.toISOString(),
-          end_date: endDate.toISOString(),
+          start_date: fmt(startDate),
+          end_date: fmt(endDate),
         },
         1,
         50

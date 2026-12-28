@@ -1,4 +1,4 @@
-const { Message, Assignment, PhoneNumber } = require('../models');
+const { Message, Assignment, PhoneNumber, User, Country } = require('../models');
 const config = require('../config');
 const { getProvider } = require('../providers');
 const assignmentService = require('./assignmentService');
@@ -59,9 +59,28 @@ class MessageService {
 
     console.log(`[SMS] Stored incoming message ${message._id} for number ${normalizedTo}`);
 
-    // 8. Record OTP onto Assignment and PhoneNumber
+    // 8. Record OTP onto Assignment and PhoneNumber — charge balance ONLY when OTP arrives (once per assignment)
     if (otpCode) {
       await assignmentService.recordOtpForNumber(normalizedTo, otpCode, body);
+      if (!assignment.otpCharged && assignment.userId?._id) {
+        const countryDoc = phone.countryId ? await Country.findById(phone.countryId).lean() : null;
+        const chargeAmount = countryDoc?.price !== undefined ? Number(countryDoc.price) : 0.15;
+        if (chargeAmount > 0 && provider.name !== 'FreeTempProvider') {
+          const locked = await Assignment.findOneAndUpdate(
+            { _id: assignment._id, otpCharged: { $ne: true } },
+            { $set: { otpCharged: true, chargedAmount: chargeAmount } },
+            { new: true }
+          );
+          if (locked) {
+            const freshUser = await User.findById(assignment.userId._id);
+            if (freshUser) {
+              freshUser.balance = Math.max(0, Number(((freshUser.balance || 0) - chargeAmount).toFixed(4)));
+              await freshUser.save();
+              console.log(`[Billing] Charged $${chargeAmount.toFixed(2)} to user ${freshUser.telegramId} for OTP on ${normalizedTo}`);
+            }
+          }
+        }
+      }
     }
 
     // 9. Dispatch notification & update Telegram UI in real-time

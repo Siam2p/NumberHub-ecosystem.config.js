@@ -513,9 +513,12 @@ const formatMultiNumbersCard = ({
   countryPrice = 0.15,
   remainingBalance = null,
 }) => {
-  const formattedPrice = Number(countryPrice).toFixed(2);
-  let text = `${country?.flag || '🏳️'} *${country?.name || 'Country'}* 📱 Your numbers\n`;
-  text += `💲 $${formattedPrice} per OTP`;
+  const price = Number(countryPrice);
+  const count = assignments.length || 1;
+  const held = price * count;
+  let text = `${country?.flag || '🏳️'} *${country?.name || 'Country'}* 📱 Your numbers\n\n`;
+  text += `💲 $${price.toFixed(2)} per OTP, charged only when the code arrives.\n`;
+  text += `🔒 *$${held.toFixed(2)}* is held until then`;
   if (remainingBalance !== null && remainingBalance !== undefined) {
     text += ` · Balance: \`$${Number(remainingBalance).toFixed(2)}\``;
   }
@@ -597,15 +600,9 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC', { isChange = f
     price,
   };
 
-  // Allocate 2 random numbers per request (matches classic design)
+  // Allocate 2 random numbers per request — DO NOT deduct balance here!
+  // Balance is only held mentally and charged strictly when an OTP actually arrives.
   const assignments = await assignmentService.assignBatch(user._id, countryCode, 'whatsapp', 2);
-
-  // Deduct balance only on fresh requests after successful allocation
-  if (!isFree && !isChange && price > 0) {
-    user.balance = Math.max(0, Number((userBalance - price).toFixed(4)));
-    await user.save();
-    ctx.state.user = user;
-  }
 
   const waStatusMap = await getWaStatusMapSafe(assignments);
   const cardText = formatMultiNumbersCard({

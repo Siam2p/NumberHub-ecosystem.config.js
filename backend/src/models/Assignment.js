@@ -43,6 +43,14 @@ const assignmentSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    otpCharged: {
+      type: Boolean,
+      default: false,
+    },
+    chargedAmount: {
+      type: Number,
+      default: 0,
+    },
     telegramMessageId: {
       type: Number,
       default: null,
