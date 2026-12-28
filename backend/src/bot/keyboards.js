@@ -150,18 +150,11 @@ const singleWhatsAppNumberKeyboard = ({
     },
   ]);
 
-  // 3. Change Country & Change Number (matches previous design)
+  // 3. Change Country & Change Number only
   keyboard.push([
     Markup.button.callback('🌍 Change Country', 'nav_countries'),
     Markup.button.callback('🔄 Change Number', `change_num_${countryCode}`),
   ]);
-
-  // 4. Refresh while waiting for OTP
-  if (!otpCode) {
-    keyboard.push([
-      Markup.button.callback('🔄 Refresh Status', `refresh_num_${numberId || number}`),
-    ]);
-  }
 
   return Markup.inlineKeyboard(keyboard);
 };
@@ -277,6 +270,61 @@ const adminPaymentApprovalKeyboard = (paymentId, amountUSDT) => {
   ]);
 };
 
+/**
+ * Multi-number native tap-to-copy keyboard (shows 2 numbers by default like the classic design)
+ */
+const multiNumbersCopyKeyboard = ({
+  assignments = [],
+  countryCode = 'EC',
+  countryFlag = '🏳️',
+  waStatusMap = null,
+}) => {
+  const keyboard = [];
+
+  // 1. OTP copy buttons on top for any number that already received an OTP
+  for (const a of assignments) {
+    const otp = a.lastOtp || a.phoneNumberId?.lastOtp;
+    if (otp) {
+      keyboard.push([
+        {
+          text: `📋 ${otp}`,
+          copy_text: { text: String(otp) },
+        },
+      ]);
+    }
+  }
+
+  // 2. One tap-to-copy row per assigned number (🔴 WA active, 🟢 clean, else country flag)
+  for (const a of assignments) {
+    const num = a.phoneNumberId?.number || a.number || '';
+    if (!num) continue;
+    const digits = String(num).replace(/\D/g, '');
+    let prefix = countryFlag || a.phoneNumberId?.countryId?.flag || '🏳️';
+    const waStatus = a.phoneNumberId?.whatsappStatus;
+    if (waStatusMap && waStatusMap.has(digits)) {
+      prefix = waStatusMap.get(digits) ? '🔴' : '🟢';
+    } else if (waStatus === 'registered') {
+      prefix = '🔴';
+    } else if (waStatus === 'not_registered') {
+      prefix = '🟢';
+    }
+    keyboard.push([
+      {
+        text: `${prefix} ${num}`,
+        copy_text: { text: String(num) },
+      },
+    ]);
+  }
+
+  // 3. Change Country & Change Number only
+  keyboard.push([
+    Markup.button.callback('🌍 Change Country', 'nav_countries'),
+    Markup.button.callback('🔄 Change Number', `change_num_${countryCode}`),
+  ]);
+
+  return Markup.inlineKeyboard(keyboard);
+};
+
 module.exports = {
   mainKeyboard,
   getUserKeyboard,
@@ -285,6 +333,7 @@ module.exports = {
   countryReadyKeyboard,
   serviceSelectionKeyboard,
   singleWhatsAppNumberKeyboard,
+  multiNumbersCopyKeyboard,
   threeNumbersKeyboard,
   confirmReleaseKeyboard,
   countryInlineKeyboard: countrySelectionGrid,

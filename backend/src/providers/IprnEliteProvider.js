@@ -225,19 +225,19 @@ class IprnEliteProvider extends BaseProvider {
   /**
    * Match subdestination keys (sde_key) for a given country config
    */
-  async findSubdestinationKeys(countryCode) {
-    const country = this.getCountryConfig(countryCode);
-    const dialDigits = country.dialCode.replace('+', '');
+  async findSubdestinationKeys(countryCode, countryMeta = null) {
+    const fallback = this.getCountryConfig(countryCode);
+    const nameLower = String(countryMeta?.name || fallback.name || '').toLowerCase();
+    const dialDigits = String(countryMeta?.dialCode || fallback.dialCode || '').replace(/\D/g, '');
     const list = await this.getSubdestinations().catch(() => []);
     if (!Array.isArray(list) || list.length === 0) return [];
 
-    const nameLower = country.name.toLowerCase();
     const matches = list.filter((item) => {
       const sName = String(
         item.sde_name || item.subdestination_name || item.name || item.country || ''
       ).toLowerCase();
       const sPrefix = String(item.prefix || item.code || '').replace(/\D/g, '');
-      return (sName && sName.includes(nameLower)) || (sPrefix && sPrefix.startsWith(dialDigits));
+      return (nameLower && sName && sName.includes(nameLower)) || (dialDigits && sPrefix && sPrefix.startsWith(dialDigits));
     });
 
     return matches
@@ -284,14 +284,19 @@ class IprnEliteProvider extends BaseProvider {
    * Allocate a real-time SMS number via sms.realtime:allocate
    */
   async buyNumber(countryCode = 'EC', service = 'whatsapp', options = {}) {
-    const country = this.getCountryConfig(countryCode);
+    const fallback = this.getCountryConfig(countryCode);
+    const country = {
+      code: String(countryCode || fallback.code).toUpperCase(),
+      name: options.countryName || fallback.name,
+      dialCode: options.dialCode || fallback.dialCode,
+    };
     const trunkId = options.trunkId || (await this.resolveTrunkId());
     const senderid = options.senderid || this.resolveSenderId(service);
-    const dialDigits = country.dialCode.replace('+', '');
+    const dialDigits = String(country.dialCode || '').replace(/\D/g, '');
 
     let sdeKeys = options.sdeKeyList || [];
     if (!sdeKeys.length && !options.prefixList?.length) {
-      sdeKeys = await this.findSubdestinationKeys(country.code);
+      sdeKeys = await this.findSubdestinationKeys(country.code, country);
     }
 
     const buildParams = (usePrefixFallback = false) => {
@@ -437,12 +442,20 @@ class IprnEliteProvider extends BaseProvider {
   /**
    * BaseProvider compliance: getAvailableNumbers
    */
-  async getAvailableNumbers(countryCode = 'EC', service = 'whatsapp', count = 1) {
-    const country = this.getCountryConfig(countryCode);
+  async getAvailableNumbers(countryCode = 'EC', service = 'whatsapp', count = 1, countryMeta = null) {
+    const fallback = this.getCountryConfig(countryCode);
+    const country = {
+      code: String(countryCode || fallback.code).toUpperCase(),
+      name: countryMeta?.name || fallback.name,
+      dialCode: countryMeta?.dialCode || fallback.dialCode,
+    };
     const numbers = [];
 
     for (let i = 0; i < count; i++) {
-      const order = await this.buyNumber(countryCode, service);
+      const order = await this.buyNumber(country.code, service, {
+        countryName: country.name,
+        dialCode: country.dialCode,
+      });
       numbers.push({
         providerNumberId: order.orderId,
         number: order.number,

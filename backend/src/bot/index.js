@@ -16,11 +16,13 @@ const {
   handleOtpInput,
   handleTextMessage,
   formatSingleNumberCard,
+  formatMultiNumbersCard,
   registerCallbacks,
 } = require('./handlers');
 const { registerAdminCommands, handleStockDocument, handleAdminPendingText } = require('./adminHandlers');
 const {
   singleWhatsAppNumberKeyboard,
+  multiNumbersCopyKeyboard,
   threeNumbersKeyboard,
 } = require('./keyboards');
 
@@ -157,16 +159,13 @@ const updateBatchMessageWithOtp = async ({ chatId, messageId, batchId, updatedNu
     const assignments = await assignmentService.getActiveBatch(null, batchId);
     if (!assignments || assignments.length === 0) return false;
 
-    const assignment = assignments[0];
-    const phone = assignment.phoneNumberId;
-    const country = phone?.countryId || getProvider().getCountryConfig('EC');
+    const firstPhone = assignments[0].phoneNumberId;
+    const country = firstPhone?.countryId || getProvider().getCountryConfig('EC');
 
-    const cardText = formatSingleNumberCard({
-      number: phone.number,
+    const cardText = formatMultiNumbersCard({
+      assignments,
       country,
-      otpCode,
-      receivedAt: new Date(),
-      waStatus: phone.whatsappStatus,
+      countryPrice: country?.price ?? 0.15,
     });
 
     await bot.telegram.editMessageText(
@@ -176,13 +175,10 @@ const updateBatchMessageWithOtp = async ({ chatId, messageId, batchId, updatedNu
       cardText,
       {
         parse_mode: 'Markdown',
-        ...singleWhatsAppNumberKeyboard({
-          numberId: phone._id,
-          number: phone.number,
-          otpCode,
+        ...multiNumbersCopyKeyboard({
+          assignments,
           countryCode: country.code,
           countryFlag: country.flag,
-          waStatus: phone.whatsappStatus,
         }),
       }
     );
@@ -293,6 +289,62 @@ const notifyChannelCallAlert = async ({ to, from = 'Unknown', receivedAt = new D
   }
 };
 
+/**
+ * Notify assigned user immediately when a live call starts/is received
+ * (classic Orange Carrier style alert)
+ */
+const notifyUserIncomingCall = async (telegramId, { to, from = '', countryFlag = '📞' } = {}) => {
+  if (!bot || !isBotRunning || !telegramId) return false;
+  try {
+    const text =
+      `📞 *Call received!*\n` +
+      `${countryFlag} *Number:* \`${to}\`` +
+      (from ? `\n👤 *From:* ${from}` : '') +
+      `\n_Listening for OTP..._`;
+    await bot.telegram.sendMessage(telegramId, text, { parse_mode: 'Markdown' });
+    return true;
+  } catch (err) {
+    console.warn(`[Telegram Bot] Failed to send incoming call notice to ${telegramId}:`, err.message);
+    return false;
+  }
+};
+
+/**
+ * Fallback: send the voice/audio recording directly to the user when OTP cannot be extracted
+ */
+const notifyUserVoiceAudio = async (telegramId, { to, from = '', audioUrl = '', audioBuffer = null, fileName = 'otp-call.mp3' } = {}) => {
+  if (!bot || !isBotRunning || !telegramId) return false;
+  try {
+    const caption =
+      `🎧 *Voice Call Recording*\n` +
+      `📞 Number: \`${to}\`` +
+      (from ? `\n👤 From: ${from}` : '') +
+      `\n_Could not auto-extract OTP — listen to the recording above._`;
+
+    if (audioBuffer) {
+      await bot.telegram.sendAudio(
+        telegramId,
+        { source: audioBuffer, filename: fileName },
+        { caption, parse_mode: 'Markdown' }
+      );
+      return true;
+    }
+    if (audioUrl) {
+      await bot.telegram.sendAudio(
+        telegramId,
+        audioUrl,
+        { caption, parse_mode: 'Markdown' }
+      );
+      return true;
+    }
+    await bot.telegram.sendMessage(telegramId, caption, { parse_mode: 'Markdown' });
+    return true;
+  } catch (err) {
+    console.warn(`[Telegram Bot] Failed to send voice audio to ${telegramId}:`, err.message);
+    return false;
+  }
+};
+
 const getBotStatus = () => {
   return {
     configured: Boolean(config.botToken && config.botToken !== 'your_telegram_bot_token_here'),
@@ -304,6 +356,8 @@ module.exports = {
   initBot,
   updateBatchMessageWithOtp,
   notifyUserNewMessage,
+  notifyUserIncomingCall,
+  notifyUserVoiceAudio,
   notifyChannelCallAlert,
   getBotStatus,
   getBot: () => bot,

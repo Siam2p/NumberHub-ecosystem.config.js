@@ -6,6 +6,7 @@ const {
   countryReadyKeyboard,
   serviceSelectionKeyboard,
   singleWhatsAppNumberKeyboard,
+  multiNumbersCopyKeyboard,
   threeNumbersKeyboard,
   confirmReleaseKeyboard,
   depositAmountKeyboard,
@@ -74,10 +75,7 @@ const formatSingleNumberCard = ({
           second: '2-digit',
         });
 
-    text += `\n✅ *OTP Received:* \`${otpCode}\`\n`;
-    text += `🕒 *Time:* ${timeStr}`;
-  } else {
-    text += `\n⏳ _Waiting for OTP on \`${number}\`..._`;
+    text += `\n✅ *OTP:* \`${otpCode}\` (${timeStr})`;
   }
 
   return text;
@@ -192,7 +190,7 @@ const handleConnectWs = async (ctx) => {
     `• *Backend Port:* ${config.port}\n` +
     extraLine +
     `• *Call Alert Group:* \`${alertChannel}\`\n` +
-    `• *OTP Polling:* ${isIprn ? 'Live API (every 5s)' : 'Simulated (~6s)'}\n` +
+    `• *OTP Polling:* ${isIprn ? 'Live API (calls 2s · SMS 5s)' : 'Simulated (~6s)'}\n` +
     `━━━━━━━━━━━━━━━━━━━━\n` +
     `_Incoming OTPs appear privately in this bot; call alerts go to your alert group._`;
 
@@ -509,6 +507,45 @@ const scheduleOtpDelivery = (chatId, messageId, assignmentId, phone, country, co
 /**
  * Provision a WhatsApp number for a country, check balance, deduct cost, and render the card
  */
+const formatMultiNumbersCard = ({
+  assignments = [],
+  country,
+  countryPrice = 0.15,
+  remainingBalance = null,
+}) => {
+  const formattedPrice = Number(countryPrice).toFixed(2);
+  let text = `${country?.flag || '🏳️'} *${country?.name || 'Country'}* 📱 Your numbers\n`;
+  text += `💲 $${formattedPrice} per OTP`;
+  if (remainingBalance !== null && remainingBalance !== undefined) {
+    text += ` · Balance: \`$${Number(remainingBalance).toFixed(2)}\``;
+  }
+
+  const receivedLines = assignments
+    .filter((a) => a.lastOtp || a.phoneNumberId?.lastOtp)
+    .map((a) => `✅ \`${a.phoneNumberId?.number}\` → \`${a.lastOtp || a.phoneNumberId?.lastOtp}\``);
+
+  if (receivedLines.length > 0) {
+    text += `\n\n${receivedLines.join('\n')}`;
+  }
+
+  return text;
+};
+
+const getWaStatusMapSafe = async (assignments = []) => {
+  try {
+    const whatsappCheckerService = require('../services/whatsappCheckerService');
+    if (!whatsappCheckerService.isConnected('admin')) return null;
+    const nums = assignments.map((a) => a.phoneNumberId?.number).filter(Boolean);
+    if (!nums.length) return null;
+    return await Promise.race([
+      whatsappCheckerService.checkRawNumbers('admin', nums),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('WA timeout')), 4000)),
+    ]);
+  } catch (_) {
+    return null;
+  }
+};
+
 const provisionAndDisplayNumber = async (ctx, countryCode = 'EC', { isChange = false } = {}) => {
   let user = ctx.state.user;
   if (!user) return ctx.reply('Please send /start first.');
@@ -531,7 +568,7 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC', { isChange = f
   const price = isFree ? 0 : (countryDoc.price !== undefined ? Number(countryDoc.price) : 0.15);
   const userBalance = Number((user.balance || 0).toFixed(4));
 
-  // Balance Check (skip when swapping an already-allocated number)
+  // Balance Check (skip when swapping an already-allocated batch)
   if (!isFree && !isChange && userBalance < price) {
     const needed = (price - userBalance).toFixed(2);
     const text =
@@ -560,37 +597,31 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC', { isChange = f
     price,
   };
 
-  // Allocate FIRST before deducting balance so failures never charge the user
-  const assignments = await assignmentService.assignBatch(user._id, countryCode, 'whatsapp', 1);
-  const assignment = assignments[0];
-  const phone = assignment.phoneNumberId;
+  // Allocate 2 random numbers per request (matches classic design)
+  const assignments = await assignmentService.assignBatch(user._id, countryCode, 'whatsapp', 2);
 
-  // Deduct balance only on fresh number requests (not on Change Number swaps)
+  // Deduct balance only on fresh requests after successful allocation
   if (!isFree && !isChange && price > 0) {
     user.balance = Math.max(0, Number((userBalance - price).toFixed(4)));
     await user.save();
     ctx.state.user = user;
   }
 
-  const cardText = formatSingleNumberCard({
-    number: phone.number,
+  const waStatusMap = await getWaStatusMapSafe(assignments);
+  const cardText = formatMultiNumbersCard({
+    assignments,
     country,
     countryPrice: price,
     remainingBalance: user.balance,
-    otpCode: null,
-    waitingSeconds: 5,
-    waStatus: phone.whatsappStatus,
   });
 
   const extra = {
     parse_mode: 'Markdown',
-    ...singleWhatsAppNumberKeyboard({
-      numberId: phone._id,
-      number: phone.number,
-      otpCode: null,
+    ...multiNumbersCopyKeyboard({
+      assignments,
       countryCode: country.code,
       countryFlag: country.flag,
-      waStatus: phone.whatsappStatus,
+      waStatusMap,
     }),
   };
 
@@ -606,8 +637,12 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC', { isChange = f
   }
 
   if (sentMsg && sentMsg.message_id) {
-    await assignmentService.attachTelegramMessage(assignment.batchId, ctx.chat.id, sentMsg.message_id);
-    scheduleOtpDelivery(ctx.chat.id, sentMsg.message_id, assignment._id, phone, country, price, user.balance);
+    await assignmentService.attachTelegramMessage(assignments[0].batchId, ctx.chat.id, sentMsg.message_id);
+    for (const a of assignments) {
+      if (a.phoneNumberId) {
+        scheduleOtpDelivery(ctx.chat.id, sentMsg.message_id, a._id, a.phoneNumberId, country, price, user.balance);
+      }
+    }
   }
 };
 
@@ -792,14 +827,16 @@ const registerCallbacks = (bot) => {
       const phone = assignment.phoneNumberId;
       const countryDoc = await countryService.getCountryByCode(user.selectedCountryCode);
       const price = countryDoc?.price !== undefined ? Number(countryDoc.price) : 0.15;
+      const provider = getProvider();
       const country = {
-        ...getProvider().getCountryConfig(user.selectedCountryCode),
+        ...provider.getCountryConfig(user.selectedCountryCode),
+        code: countryDoc?.code || user.selectedCountryCode,
+        dialCode: countryDoc?.dialCode,
         price,
         name: countryDoc?.name,
         flag: countryDoc?.flag,
       };
 
-      const provider = getProvider();
       let otpData;
 
       if (provider.name === 'IprnEliteProvider' && typeof provider.checkOrder === 'function') {
@@ -848,10 +885,10 @@ const registerCallbacks = (bot) => {
     }
   });
 
-  // 5. Refresh status button
+  // 5. Refresh status button (kept for backwards compatibility with older messages)
   bot.action(/^refresh_num_(.*)$/, async (ctx) => {
     try {
-      await ctx.answerCbQuery('Checking for OTP...');
+      await ctx.answerCbQuery('Checking...');
       const user = ctx.state.user;
       const assignments = await assignmentService.getActiveBatch(user._id);
 
@@ -859,56 +896,50 @@ const registerCallbacks = (bot) => {
         return ctx.answerCbQuery('No active number.');
       }
 
-      const assignment = assignments[0];
-      const phone = assignment.phoneNumberId;
       const countryDoc = await countryService.getCountryByCode(user.selectedCountryCode);
       const price = countryDoc?.price !== undefined ? Number(countryDoc.price) : 0.15;
+      const provider = getProvider();
       const country = {
-        ...getProvider().getCountryConfig(user.selectedCountryCode),
+        ...provider.getCountryConfig(user.selectedCountryCode),
+        code: countryDoc?.code || user.selectedCountryCode,
+        dialCode: countryDoc?.dialCode,
         price,
         name: countryDoc?.name,
         flag: countryDoc?.flag,
       };
 
-      const provider = getProvider();
-      let otpCode = assignment.lastOtp || phone.lastOtp;
-      let receivedAt = assignment.lastOtpReceivedAt;
-
-      if (!otpCode && provider.name === 'IprnEliteProvider' && typeof provider.checkOrder === 'function') {
-        const check = await provider.checkOrder(phone.providerNumberId, phone.number).catch(() => null);
-        if (check?.isReceived && check.smsBody) {
-          otpCode = check.otpCode || provider.extractOtp(check.smsBody) || 'N/A';
-          receivedAt = new Date();
-          await messageService.processInboundMessage({
-            providerMessageId: `iprn_${phone.providerNumberId || phone.number}_${Date.now()}`,
-            from: 'WhatsApp',
-            to: phone.number,
-            body: check.smsBody,
-            receivedAt,
-          });
+      for (const a of assignments) {
+        const p = a.phoneNumberId;
+        if (!p) continue;
+        if (!a.lastOtp && provider.name === 'IprnEliteProvider' && typeof provider.checkOrder === 'function') {
+          const check = await provider.checkOrder(p.providerNumberId, p.number).catch(() => null);
+          if (check?.isReceived && check.smsBody) {
+            const otpCode = check.otpCode || provider.extractOtp(check.smsBody) || 'N/A';
+            await messageService.processInboundMessage({
+              providerMessageId: `iprn_${p.providerNumberId || p.number}_${Date.now()}`,
+              from: 'WhatsApp',
+              to: p.number,
+              body: check.smsBody,
+              receivedAt: new Date(),
+            });
+            a.lastOtp = otpCode;
+          }
         }
       }
 
-      const card = formatSingleNumberCard({
-        number: phone.number,
+      const card = formatMultiNumbersCard({
+        assignments,
         country,
         countryPrice: price,
         remainingBalance: user.balance,
-        otpCode,
-        waitingSeconds: 5,
-        receivedAt,
-        waStatus: phone.whatsappStatus,
       });
 
       await ctx.editMessageText(card, {
         parse_mode: 'Markdown',
-        ...singleWhatsAppNumberKeyboard({
-          numberId: phone._id,
-          number: phone.number,
-          otpCode,
+        ...multiNumbersCopyKeyboard({
+          assignments,
           countryCode: country.code,
           countryFlag: country.flag,
-          waStatus: phone.whatsappStatus,
         }),
       });
     } catch (err) {
@@ -1340,5 +1371,6 @@ module.exports = {
   handleOtpInput,
   handleTextMessage,
   formatSingleNumberCard,
+  formatMultiNumbersCard,
   registerCallbacks,
 };

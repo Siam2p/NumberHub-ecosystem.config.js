@@ -106,7 +106,7 @@ class AssignmentService {
       });
     }
 
-    // 1. Look for available numbers in DB (excluding previously shown number first)
+    // 1. Randomly pick available numbers in DB using $sample (excluding previously shown numbers first)
     const baseQuery = {
       countryId: country._id,
       status: 'available',
@@ -118,29 +118,61 @@ class AssignmentService {
       ],
     };
 
-    const excludedList = Array.from(excludeIds);
-    let availableNumbers = await PhoneNumber.find(
-      excludedList.length > 0 ? { ...baseQuery, _id: { $nin: excludedList } } : baseQuery
-    ).limit(count);
+    const excludedObjectIds = Array.from(excludeIds)
+      .filter((id) => /^[a-f0-9]{24}$/i.test(id))
+      .map((id) => new (require('mongoose').Types.ObjectId)(id));
 
-    // 2. If fewer than needed, query provider with graceful fallback
-    if (availableNumbers.length < count) {
+    const matchStage =
+      excludedObjectIds.length > 0
+        ? { ...baseQuery, _id: { $nin: excludedObjectIds } }
+        : baseQuery;
+
+    const sampledDocs = await PhoneNumber.aggregate([
+      { $match: matchStage },
+      { $sample: { size: count } },
+    ]);
+    let availableNumbers = await PhoneNumber.find({
+      _id: { $in: sampledDocs.map((d) => d._id) },
+    });
+
+    // 2. If user exhausted exclusions in a stocked country, wrap around to any available stocked number first
+    if (availableNumbers.length < count && excludedObjectIds.length > 0) {
+      const fallbackSample = await PhoneNumber.aggregate([
+        { $match: baseQuery },
+        { $sample: { size: count } },
+      ]);
+      const existingIds = new Set(availableNumbers.map((d) => String(d._id)));
+      const extraDocs = await PhoneNumber.find({
+        _id: { $in: fallbackSample.map((d) => d._id).filter((id) => !existingIds.has(String(id))) },
+      });
+      availableNumbers = [...availableNumbers, ...extraDocs].slice(0, count);
+    }
+
+    // 3. Only query the live provider if DB stock is still fewer than needed
+    const totalCountryStock = await PhoneNumber.countDocuments({ countryId: country._id, status: 'available' });
+    if (availableNumbers.length < count && totalCountryStock === 0) {
       const needed = count - availableNumbers.length;
       const provider = getProvider();
       let newNumbers = [];
       let assignedProviderName = provider.name;
       try {
-        newNumbers = await provider.getAvailableNumbers(country.code, service, needed);
+        newNumbers = await provider.getAvailableNumbers(country.code, service, needed, {
+          name: country.name,
+          dialCode: country.dialCode,
+        });
       } catch (providerErr) {
-        if (provider.name === 'IprnEliteProvider') {
-          console.error(`[Assignment] IPRN Elite allocation failed: ${providerErr.message}`);
-          throw providerErr;
+        if (availableNumbers.length > 0) {
+          console.warn(`[Assignment] Could not fetch ${needed} extra number(s) from ${provider.name}: ${providerErr.message}. Proceeding with ${availableNumbers.length} stocked number(s).`);
+        } else if (provider.name === 'IprnEliteProvider') {
+          console.error(`[Assignment] IPRN Elite allocation failed for ${country.name} (${country.code}): ${providerErr.message}`);
+          throw new Error(`No stocked numbers available for ${country.name}, and provider API returned: ${providerErr.message}`);
+        } else {
+          console.warn(`[Assignment] Provider ${provider.name} failed (${providerErr.message}). Falling back to Decider provider.`);
+          const DeciderProvider = require('../providers/DeciderProvider');
+          const fallbackProvider = new DeciderProvider();
+          assignedProviderName = fallbackProvider.name;
+          newNumbers = await fallbackProvider.getAvailableNumbers(country.code, service, needed);
         }
-        console.warn(`[Assignment] Provider ${provider.name} failed (${providerErr.message}). Falling back to Decider provider.`);
-        const DeciderProvider = require('../providers/DeciderProvider');
-        const fallbackProvider = new DeciderProvider();
-        assignedProviderName = fallbackProvider.name;
-        newNumbers = await fallbackProvider.getAvailableNumbers(country.code, service, needed);
       }
 
       for (const item of newNumbers) {

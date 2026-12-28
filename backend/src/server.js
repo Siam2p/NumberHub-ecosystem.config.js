@@ -4,6 +4,7 @@ const { connectDB, mongoose } = require('./config/db');
 const { initBot, getBot } = require('./bot');
 const { startRetentionJobs } = require('./jobs/retentionJob');
 const whatsappCheckerService = require('./services/whatsappCheckerService');
+const iprnLivePoller = require('./services/iprnLivePoller');
 
 let server;
 
@@ -25,6 +26,9 @@ const startServer = async () => {
       console.warn('[WhatsApp Checker] Startup reconnect skipped:', err.message);
     }
 
+    // 3c. Start IPRN Elite live call & MDR SMS background poller
+    iprnLivePoller.start();
+
     // 4. Start HTTP Express Server
     server = app.listen(config.port, '0.0.0.0', () => {
       console.log(`[Server] NumberHub backend running on port ${config.port} (${config.nodeEnv})`);
@@ -34,6 +38,7 @@ const startServer = async () => {
     // 5. Graceful shutdown listeners
     const shutdown = async (signal) => {
       console.log(`[Server] ${signal} received. Closing HTTP server and bot...`);
+      iprnLivePoller.stop();
       const bot = getBot();
       if (bot) {
         try {
