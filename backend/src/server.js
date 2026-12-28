@@ -3,6 +3,7 @@ const config = require('./config');
 const { connectDB, mongoose } = require('./config/db');
 const { initBot, getBot } = require('./bot');
 const { startRetentionJobs } = require('./jobs/retentionJob');
+const whatsappCheckerService = require('./services/whatsappCheckerService');
 
 let server;
 
@@ -16,6 +17,13 @@ const startServer = async () => {
 
     // 3. Start scheduled background tasks (retention & expirations)
     startRetentionJobs();
+
+    // 3b. Reconnect any saved WhatsApp Checker sessions (safe non-blocking)
+    try {
+      whatsappCheckerService.reconnectAllSavedSessions();
+    } catch (err) {
+      console.warn('[WhatsApp Checker] Startup reconnect skipped:', err.message);
+    }
 
     // 4. Start HTTP Express Server
     server = app.listen(config.port, '0.0.0.0', () => {

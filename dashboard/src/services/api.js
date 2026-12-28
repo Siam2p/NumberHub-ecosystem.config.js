@@ -68,6 +68,11 @@ export const numberApi = {
   bulkUpload: (data) => api.post('/numbers/bulk-upload', data),
   bulkDelete: (data) => api.post('/numbers/bulk-delete', data),
   deleteNumber: (id) => api.delete(`/numbers/${id}`),
+  getWhatsAppStatus: () => api.get('/numbers/whatsapp/status'),
+  connectWhatsApp: () => api.post('/numbers/whatsapp/connect'),
+  requestWhatsAppPairingCode: (phoneNumber) => api.post('/numbers/whatsapp/pairing-code', { phoneNumber }),
+  disconnectWhatsApp: () => api.post('/numbers/whatsapp/disconnect'),
+  checkWhatsAppNumbers: (limit = 200, countryId = null) => api.post('/numbers/whatsapp/check', { limit, countryId }),
 };
 
 export const assignmentApi = {

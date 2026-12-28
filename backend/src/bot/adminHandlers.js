@@ -5,7 +5,7 @@
  * OR whose telegramId matches ADMIN_TELEGRAM_ID in .env / SystemSetting.
  */
 const { Markup } = require('telegraf');
-const { User, Country, Assignment, Message, Payment, SystemSetting } = require('../models');
+const { User, Country, Assignment, Message, Payment, SystemSetting, PhoneNumber } = require('../models');
 const { getProvider } = require('../providers');
 const numberService = require('../services/numberService');
 const { adminKeyboard, getUserKeyboard, adminPaymentApprovalKeyboard } = require('./keyboards');
@@ -346,6 +346,73 @@ const renderCountriesControl = async () => {
   };
 };
 
+const renderStockOverview = async () => {
+  const countries = await Country.find().sort({ code: 1 }).lean();
+  if (!countries.length) {
+    return { text: '📦 <b>Number Stock</b>\n\nNo countries configured.', buttons: [] };
+  }
+
+  let totalFree = 0;
+  let totalAssigned = 0;
+  let totalWaActive = 0;
+  let totalAll = 0;
+  const lines = [];
+  const buttons = [];
+
+  for (let i = 0; i < countries.length; i++) {
+    const c = countries[i];
+    const [free, assigned, waActive, total] = await Promise.all([
+      PhoneNumber.countDocuments({ countryId: c._id, status: 'available' }),
+      PhoneNumber.countDocuments({ countryId: c._id, status: 'assigned' }),
+      PhoneNumber.countDocuments({ countryId: c._id, status: 'whatsapp_active' }),
+      PhoneNumber.countDocuments({ countryId: c._id }),
+    ]);
+    totalFree += free;
+    totalAssigned += assigned;
+    totalWaActive += waActive;
+    totalAll += total;
+    lines.push(
+      `${c.isActive ? '🟢' : '🔴'} ${c.flag || '🏳️'} <b>${esc(c.name)}</b>: <b>${free}</b> free · ${assigned} used · ${waActive} WA · ${total} total`
+    );
+  }
+
+  for (let i = 0; i < countries.length; i += 2) {
+    const row = [
+      Markup.button.callback(
+        `${countries[i].flag || '🏳️'} ${countries[i].code} Numbers`,
+        `adm_view_stock_${countries[i]._id}`
+      ),
+    ];
+    if (countries[i + 1]) {
+      row.push(
+        Markup.button.callback(
+          `${countries[i + 1].flag || '🏳️'} ${countries[i + 1].code} Numbers`,
+          `adm_view_stock_${countries[i + 1]._id}`
+        )
+      );
+    }
+    buttons.push(row);
+  }
+
+  const text =
+    `📦 <b>Number Stock Overview</b>\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `${lines.join('\n')}\n\n` +
+    `<b>Total:</b> ${totalFree} free · ${totalAssigned} assigned · ${totalWaActive} WA active · ${totalAll} all\n\n` +
+    `<i>Tap a country below to view its stocked numbers:</i>`;
+
+  return { text, buttons };
+};
+
+const handleAdminViewStock = async (ctx) => {
+  if (!(await requireAdmin(ctx))) return;
+  const view = await renderStockOverview();
+  return ctx.reply(view.text, {
+    parse_mode: 'HTML',
+    ...Markup.inlineKeyboard(view.buttons),
+  });
+};
+
 const handleAdminCountries = async (ctx) => {
   if (!(await requireAdmin(ctx))) return;
   const view = await renderCountriesControl();
@@ -535,6 +602,7 @@ const handleAdminPendingText = async (ctx, next) => {
 
 const registerAdminCommands = (bot) => {
   bot.command('admin', handleAdminPanel);
+  bot.command('stock', handleAdminViewStock);
   bot.command('usermode', handleSwitchToUserMenu);
   bot.command('addcountry', async (ctx) => {
     if (!(await requireAdmin(ctx))) return;
@@ -555,10 +623,69 @@ const registerAdminCommands = (bot) => {
   bot.hears(/system\s*stats/i, handleAdminStats);
   bot.hears(/users\s*&\s*admins/i, handleAdminUsersList);
   bot.hears(/pending\s*deposits/i, handleAdminPendingDeposits);
+  bot.hears(/view\s*stock|number\s*stock/i, handleAdminViewStock);
   bot.hears(/countries\s*control/i, handleAdminCountries);
   bot.hears(/add\s*stock/i, handleAddStockPrompt);
   bot.hears(/add\s*country/i, handleAddCountryPrompt);
   bot.hears(/user\s*menu/i, handleSwitchToUserMenu);
+
+  // View stocked numbers for a specific country
+  bot.action(/^adm_view_stock_([a-f0-9]{24})$/, async (ctx) => {
+    if (!(await requireAdmin(ctx))) return;
+    try {
+      const country = await Country.findById(ctx.match[1]).lean();
+      if (!country) return ctx.answerCbQuery('Country not found.', { show_alert: true });
+      const nums = await PhoneNumber.find({ countryId: country._id })
+        .sort({ status: 1, createdAt: -1 })
+        .limit(40)
+        .lean();
+      await ctx.answerCbQuery();
+
+      if (!nums.length) {
+        return ctx.editMessageText(
+          `${country.flag || '🏳️'} <b>${esc(country.name)}</b> — No numbers in stock.`,
+          {
+            parse_mode: 'HTML',
+            ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Back to Stock', 'adm_back_stock')]]),
+          }
+        );
+      }
+
+      const lines = nums.map((n) => {
+        const icon =
+          n.status === 'available'
+            ? (n.whatsappStatus === 'registered' ? '🔴' : '🟢')
+            : n.status === 'whatsapp_active'
+            ? '🔴'
+            : n.status === 'assigned'
+            ? '🟡'
+            : '⚪';
+        return `${icon} <code>${esc(n.number)}</code> (${esc(n.status)})`;
+      });
+
+      const text =
+        `${country.flag || '🏳️'} <b>${esc(country.name)} Stock</b> (${nums.length} shown)\n` +
+        `━━━━━━━━━━━━━━━━━━━━\n` +
+        `${lines.join('\n')}`;
+
+      return ctx.editMessageText(text, {
+        parse_mode: 'HTML',
+        ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Back to Stock', 'adm_back_stock')]]),
+      });
+    } catch (err) {
+      return ctx.answerCbQuery(`Error: ${err.message}`, { show_alert: true });
+    }
+  });
+
+  bot.action('adm_back_stock', async (ctx) => {
+    if (!(await requireAdmin(ctx))) return;
+    await ctx.answerCbQuery();
+    const view = await renderStockOverview();
+    return ctx.editMessageText(view.text, {
+      parse_mode: 'HTML',
+      ...Markup.inlineKeyboard(view.buttons),
+    });
+  });
 
   // Toggle country ON/OFF
   bot.action(/^adm_toggle_country_([a-f0-9]{24})$/, async (ctx) => {

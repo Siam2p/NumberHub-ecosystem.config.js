@@ -31,10 +31,10 @@ const getUserKeyboard = (user) => {
 };
 
 const adminKeyboard = Markup.keyboard([
-  ['📊 System Stats', '👥 Users & Admins'],
-  ['💳 Pending Deposits', '🌍 Countries Control'],
-  ['📥 Add Stock (.txt)', '➕ Add Country'],
-  ['📱 User Menu'],
+  ['📦 View Stock', '📊 System Stats'],
+  ['👥 Users & Admins', '💳 Pending Deposits'],
+  ['🌍 Countries Control', '➕ Add Country'],
+  ['📥 Add Stock (.txt)', '📱 User Menu'],
 ]).resize();
 
 /**
@@ -115,39 +115,50 @@ const serviceSelectionKeyboard = (countryCode = 'EC', countryName = 'Ecuador', f
  * Dedicated WhatsApp Single Number Keyboard
  * Includes "Change number", "Change country", and click-to-copy OTP / number buttons
  */
-const singleWhatsAppNumberKeyboard = ({ numberId, number, otpCode = null, countryCode = 'EC' }) => {
+const singleWhatsAppNumberKeyboard = ({
+  numberId,
+  number,
+  otpCode = null,
+  countryCode = 'EC',
+  countryFlag = '🏳️',
+  waStatus = null,
+}) => {
   const keyboard = [];
 
-  // 1. If OTP received, put Copy OTP as top button!
+  // 1. If OTP received, put Copy OTP as top button
   if (otpCode) {
     keyboard.push([
       {
-        text: `📋 Copy OTP: ${otpCode}`,
+        text: `📋 ${otpCode}`,
         copy_text: { text: String(otpCode) },
-        callback_data: `copy_otp_${otpCode}`,
       },
     ]);
   }
 
-  // 2. Copy Number button
+  // 2. Clean tap-to-copy Number button with WA status dot (🔴 registered, 🟢 clean, else country flag)
+  const prefix =
+    waStatus === 'registered'
+      ? '🔴'
+      : waStatus === 'not_registered'
+      ? '🟢'
+      : countryFlag || '🏳️';
+
   keyboard.push([
     {
-      text: `📋 Copy Number: ${number}`,
+      text: `${prefix} ${number}`,
       copy_text: { text: String(number) },
-      callback_data: `copy_num_${numberId || number}`,
     },
   ]);
 
-  // 3. Requested Buttons: "Change number" and "Change country"
+  // 3. Change Country & Change Number (matches previous design)
   keyboard.push([
-    Markup.button.callback('🔄 Change number', `change_num_${countryCode}`),
-    Markup.button.callback('🌏 Change country', 'nav_countries'),
+    Markup.button.callback('🌍 Change Country', 'nav_countries'),
+    Markup.button.callback('🔄 Change Number', `change_num_${countryCode}`),
   ]);
 
-  // 4. If OTP not yet received, provide fast-trigger & refresh
+  // 4. Refresh while waiting for OTP
   if (!otpCode) {
     keyboard.push([
-      Markup.button.callback('📲 Send OTP Now', `send_otp_now_${numberId || number}`),
       Markup.button.callback('🔄 Refresh Status', `refresh_num_${numberId || number}`),
     ]);
   }

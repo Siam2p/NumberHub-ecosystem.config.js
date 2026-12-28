@@ -15,6 +15,7 @@ import {
   Trash2,
   FileText,
   AlertCircle,
+  ShieldCheck,
 } from 'lucide-react';
 
 export const Numbers = () => {
@@ -52,6 +53,85 @@ export const Numbers = () => {
   const [uploadFileName, setUploadFileName] = useState('');
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef(null);
+
+  // WhatsApp Checker Modal state
+  const [waModalOpen, setWaModalOpen] = useState(false);
+  const [waState, setWaState] = useState({
+    status: 'disconnected',
+    qrDataUrl: null,
+    pairingCode: null,
+    phone: null,
+    lastError: null,
+  });
+  const [waPhoneInput, setWaPhoneInput] = useState('');
+  const [waPairingLoading, setWaPairingLoading] = useState(false);
+  const [waChecking, setWaChecking] = useState(false);
+  const [waResultMsg, setWaResultMsg] = useState('');
+
+  const fetchWhatsAppStatus = async () => {
+    try {
+      const res = await numberApi.getWhatsAppStatus();
+      if (res.data?.success) setWaState(res.data);
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (!waModalOpen) return;
+    fetchWhatsAppStatus();
+    const timer = setInterval(fetchWhatsAppStatus, 2500);
+    return () => clearInterval(timer);
+  }, [waModalOpen]);
+
+  const handleConnectWhatsApp = async () => {
+    setWaResultMsg('');
+    try {
+      const res = await numberApi.connectWhatsApp();
+      if (res.data?.success) setWaState(res.data);
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to connect WhatsApp');
+    }
+  };
+
+  const handleRequestPairingCode = async (e) => {
+    e.preventDefault();
+    if (waPairingLoading || !waPhoneInput.trim()) return;
+    setWaPairingLoading(true);
+    setWaResultMsg('');
+    try {
+      const res = await numberApi.requestWhatsAppPairingCode(waPhoneInput.trim());
+      if (res.data?.success) setWaState(res.data);
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to generate pairing code');
+    } finally {
+      setWaPairingLoading(false);
+    }
+  };
+
+  const handleDisconnectWhatsApp = async () => {
+    try {
+      const res = await numberApi.disconnectWhatsApp();
+      if (res.data?.success) setWaState(res.data);
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to disconnect WhatsApp');
+    }
+  };
+
+  const handleRunWhatsAppCheck = async () => {
+    if (waChecking) return;
+    setWaChecking(true);
+    setWaResultMsg('');
+    try {
+      const res = await numberApi.checkWhatsAppNumbers(200, countryFilter || null);
+      if (res.data?.success) {
+        setWaResultMsg(res.data.message);
+        fetchNumbers();
+      }
+    } catch (err) {
+      alert(err.response?.data?.message || 'WhatsApp check failed');
+    } finally {
+      setWaChecking(false);
+    }
+  };
 
   const showNotice = (text, type = 'success') => {
     setBanner({ text, type });
@@ -272,6 +352,13 @@ export const Numbers = () => {
             {syncing ? 'Syncing...' : 'Sync Provider'}
           </button>
           <button
+            onClick={() => setWaModalOpen(true)}
+            className="inline-flex items-center px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white font-semibold text-sm rounded-xl shadow-sm transition"
+          >
+            <ShieldCheck className="w-4 h-4 mr-2" />
+            WhatsApp Checker
+          </button>
+          <button
             onClick={() => setUploadModalOpen(true)}
             className="inline-flex items-center px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm rounded-xl shadow-sm transition"
           >
@@ -344,6 +431,9 @@ export const Numbers = () => {
               <option value="">All Statuses</option>
               <option value="available">Available Only</option>
               <option value="assigned">Assigned Only</option>
+              <option value="whatsapp_active">WhatsApp Active (Sorted)</option>
+              <option value="otp_used">OTP Used (Locked)</option>
+              <option value="shown_used">Shown / Changed Stack</option>
               <option value="suspended">Suspended Only</option>
             </select>
           </div>
@@ -452,7 +542,15 @@ export const Numbers = () => {
                         {n.provider}
                       </td>
                       <td className="px-4 py-3.5">
-                        <Badge status={n.status} />
+                        <div className="flex flex-col gap-1 items-start">
+                          <Badge status={n.status} />
+                          {n.whatsappStatus === 'registered' && (
+                            <span className="text-[10px] font-semibold text-rose-500">WA Registered</span>
+                          )}
+                          {n.whatsappStatus === 'not_registered' && (
+                            <span className="text-[10px] font-semibold text-emerald-500">WA Clean</span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3.5">
                         <div className="flex space-x-1">
@@ -642,6 +740,137 @@ export const Numbers = () => {
             />
           </div>
         </form>
+      </Modal>
+
+      {/* WhatsApp Checker Modal */}
+      <Modal
+        isOpen={waModalOpen}
+        onClose={() => setWaModalOpen(false)}
+        title="WhatsApp Number Checker"
+        footer={
+          <button
+            onClick={() => setWaModalOpen(false)}
+            className="px-4 py-2 text-sm font-semibold rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+          >
+            Close
+          </button>
+        }
+      >
+        <div className="space-y-4">
+          <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Checker Status</p>
+              <p className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                {waState.status === 'connected'
+                  ? `Connected (${waState.phone || 'Active'})`
+                  : waState.pairingCode
+                  ? 'Pairing Code Ready'
+                  : waState.status === 'qr_ready'
+                  ? 'QR Ready'
+                  : waState.status === 'connecting'
+                  ? 'Connecting...'
+                  : 'Disconnected'}
+              </p>
+            </div>
+            {waState.status === 'connected' ? (
+              <button
+                onClick={handleDisconnectWhatsApp}
+                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 hover:bg-rose-100 transition"
+              >
+                Disconnect
+              </button>
+            ) : (
+              <button
+                onClick={handleConnectWhatsApp}
+                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-300 transition"
+              >
+                QR Mode
+              </button>
+            )}
+          </div>
+
+          {waState.status !== 'connected' && (
+            <form onSubmit={handleRequestPairingCode} className="space-y-2">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Link with Phone Number (Pairing Code)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={waPhoneInput}
+                  onChange={(e) => setWaPhoneInput(e.target.value)}
+                  placeholder="8801712345678"
+                  className="flex-1 px-3 py-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500 text-slate-900 dark:text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={waPairingLoading}
+                  className="px-4 py-2 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 transition"
+                >
+                  {waPairingLoading ? 'Generating...' : 'Get Code'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {waState.pairingCode && waState.status !== 'connected' && (
+            <div className="p-4 bg-emerald-50 dark:bg-emerald-950/30 rounded-xl border border-emerald-200 dark:border-emerald-800 text-center">
+              <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                WhatsApp Pairing Code
+              </p>
+              <p className="text-2xl font-mono font-extrabold tracking-widest text-slate-900 dark:text-white mt-1">
+                {waState.pairingCode.length === 8
+                  ? `${waState.pairingCode.slice(0, 4)}-${waState.pairingCode.slice(4)}`
+                  : waState.pairingCode}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                Open WhatsApp → Linked Devices → Link a Device → Link with phone number instead
+              </p>
+            </div>
+          )}
+
+          {waState.qrDataUrl && waState.status === 'qr_ready' && !waState.pairingCode && (
+            <div className="flex flex-col items-center p-4 bg-white rounded-xl border border-slate-200">
+              <img src={waState.qrDataUrl} alt="WhatsApp QR" className="w-56 h-56" />
+              <p className="text-xs text-slate-500 mt-2">
+                Open WhatsApp → Linked Devices → Link a Device
+              </p>
+            </div>
+          )}
+
+          {waState.lastError && (
+            <p className="text-xs text-rose-500 flex items-center gap-1.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              {waState.lastError}
+            </p>
+          )}
+
+          {waResultMsg && (
+            <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-300">
+              {waResultMsg}
+            </div>
+          )}
+
+          <div className="pt-2 flex flex-col gap-2">
+            <button
+              onClick={handleRunWhatsAppCheck}
+              disabled={waChecking || waState.status !== 'connected'}
+              className="w-full py-2.5 px-4 rounded-xl text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 transition"
+            >
+              {waChecking ? 'Checking Available Numbers...' : `Check & Sort Available${selectedCountryName ? ` (${selectedCountryName})` : ''}`}
+            </button>
+            <button
+              onClick={() => {
+                setStatusFilter('whatsapp_active');
+                setPage(1);
+                setWaModalOpen(false);
+              }}
+              className="w-full py-2 px-4 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+            >
+              View Sorted WhatsApp Active Numbers
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

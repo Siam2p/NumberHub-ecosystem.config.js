@@ -37,9 +37,19 @@ const phoneNumberSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['available', 'assigned', 'suspended', 'maintenance'],
+      enum: ['available', 'assigned', 'suspended', 'maintenance', 'whatsapp_active', 'otp_used', 'shown_used'],
       default: 'available',
       index: true,
+    },
+    whatsappStatus: {
+      type: String,
+      enum: ['unknown', 'registered', 'not_registered'],
+      default: 'unknown',
+      index: true,
+    },
+    whatsappCheckedAt: {
+      type: Date,
+      default: null,
     },
     currentAssignmentId: {
       type: mongoose.Schema.Types.ObjectId,

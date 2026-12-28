@@ -1,5 +1,6 @@
 const numberService = require('../services/numberService');
 const messageService = require('../services/messageService');
+const whatsappCheckerService = require('../services/whatsappCheckerService');
 const { PhoneNumber, Assignment } = require('../models');
 const { getProvider } = require('../providers');
 const { logAuditEvent } = require('../utils/auditLogger');
@@ -246,6 +247,78 @@ class NumberController {
         success: true,
         deletedCount: delRes.deletedCount,
         message: `Deleted ${delRes.deletedCount} number(s).`,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getWhatsAppStatus(req, res, next) {
+    try {
+      res.status(200).json({
+        success: true,
+        ...whatsappCheckerService.getStatus(),
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async connectWhatsApp(req, res, next) {
+    try {
+      const state = await whatsappCheckerService.connect();
+      res.status(200).json({
+        success: true,
+        ...state,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async requestWhatsAppPairingCode(req, res, next) {
+    try {
+      const { phoneNumber } = req.body || {};
+      const state = await whatsappCheckerService.requestPairingCode('admin', phoneNumber);
+      res.status(200).json({
+        success: true,
+        ...state,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async disconnectWhatsApp(req, res, next) {
+    try {
+      const state = await whatsappCheckerService.disconnect();
+      res.status(200).json({
+        success: true,
+        ...state,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async checkWhatsAppNumbers(req, res, next) {
+    try {
+      const result = await whatsappCheckerService.checkAvailableInventory({
+        limit: req.body?.limit ? parseInt(req.body.limit, 10) : 200,
+        countryId: req.body?.countryId || null,
+      });
+
+      await logAuditEvent({
+        req,
+        action: 'WHATSAPP_CHECK_NUMBERS',
+        targetType: 'PhoneNumber',
+        details: result,
+      });
+
+      res.status(200).json({
+        success: true,
+        message: `Checked ${result.checked} number(s): ${result.whatsappActiveCount} sorted to WhatsApp Active, ${result.cleanCount} clean.`,
+        result,
       });
     } catch (error) {
       next(error);

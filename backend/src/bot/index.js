@@ -166,6 +166,7 @@ const updateBatchMessageWithOtp = async ({ chatId, messageId, batchId, updatedNu
       country,
       otpCode,
       receivedAt: new Date(),
+      waStatus: phone.whatsappStatus,
     });
 
     await bot.telegram.editMessageText(
@@ -180,6 +181,8 @@ const updateBatchMessageWithOtp = async ({ chatId, messageId, batchId, updatedNu
           number: phone.number,
           otpCode,
           countryCode: country.code,
+          countryFlag: country.flag,
+          waStatus: phone.whatsappStatus,
         }),
       }
     );
@@ -202,41 +205,31 @@ const notifyUserNewMessage = async (telegramId, { from, to, body, otpCode, recei
   }
 
   try {
-    const time = new Date(receivedAt).toLocaleTimeString();
-    const serviceName = service.toLowerCase() === 'telegram' ? 'Telegram' : 'WhatsApp';
-
-    let text =
-      `📬 *New ${serviceName} OTP Received!*\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `📞 *Number:* \`${to}\`  _(tap to copy)_\n` +
-      `👤 *From:* *${from}*\n` +
-      `🕒 *Time:* ${time}\n\n`;
-
+    let text = `📞 *Number:* \`${to}\`\n`;
     if (otpCode) {
-      text += `🔑 *OTP Code:* \`${otpCode}\`  _(tap to copy)_\n\n`;
+      text += `🛡️ *OTP:* \`${otpCode}\`\n`;
     }
-
-    text += `💬 *Message:*\n\`${body}\`\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `_Tap on the code or click the button below to copy._`;
+    if (from) {
+      text += `👤 *From:* ${from}\n`;
+    }
+    text += `\n💬 ${body}`;
 
     const buttons = [];
     if (otpCode) {
       buttons.push([
         {
-          text: `📋 Copy OTP (${otpCode})`,
+          text: `📋 ${otpCode}`,
           copy_text: { text: String(otpCode) },
-          callback_data: `copy_otp_${otpCode}`,
+        },
+      ]);
+    } else {
+      buttons.push([
+        {
+          text: `📋 ${to}`,
+          copy_text: { text: String(to) },
         },
       ]);
     }
-    buttons.push([
-      {
-        text: `📋 Copy Number (${to})`,
-        copy_text: { text: to },
-        callback_data: `copy_num_${to}`,
-      },
-    ]);
 
     await bot.telegram.sendMessage(telegramId, text, {
       parse_mode: 'Markdown',

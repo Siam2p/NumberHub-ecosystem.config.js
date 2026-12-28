@@ -43,18 +43,23 @@ const formatSingleNumberCard = ({
   otpCode = null,
   waitingSeconds = 5,
   receivedAt = null,
+  waStatus = null,
 }) => {
   const formattedPrice = Number(countryPrice).toFixed(2);
-  let text = `📱 *WhatsApp Virtual Number (${country?.flag || '🏳️'} ${country?.name || 'Country'} · $${formattedPrice})*\n`;
-  text += `━━━━━━━━━━━━━━━━━━━━\n`;
-  text += `📞 *Number:* \`${number}\`  _(tap to copy)_\n`;
-  text += `🌐 *Country:* ${country?.flag || '🏳️'} ${country?.name || 'Country'} (${country?.dialCode || ''}) · *$${formattedPrice}*\n`;
-  text += `💬 *Service:* WhatsApp Account Registration\n`;
-  text += `💰 *Cost:* \`$${formattedPrice} USDT\` _(deducted)_\n`;
+  let text = `${country?.flag || '🏳️'} *${country?.name || 'Country'}* 📱 Your numbers\n\n`;
+  text += `📋 Tap a number to copy it.\n`;
+  text += `🛡️ OTP will arrive here automatically.\n`;
+  text += `💲 $${formattedPrice} per OTP`;
   if (remainingBalance !== null && remainingBalance !== undefined) {
-    text += `💳 *Remaining Balance:* \`$${Number(remainingBalance).toFixed(2)} USDT\`\n`;
+    text += ` · Balance: \`$${Number(remainingBalance).toFixed(2)}\``;
   }
-  text += `━━━━━━━━━━━━━━━━━━━━\n`;
+  text += `\n`;
+
+  if (waStatus === 'registered') {
+    text += `🔴 _WhatsApp active on this number_\n`;
+  } else if (waStatus === 'not_registered') {
+    text += `🟢 _Clean number (ready for WhatsApp)_\n`;
+  }
 
   if (otpCode) {
     const timeStr = receivedAt
@@ -69,17 +74,10 @@ const formatSingleNumberCard = ({
           second: '2-digit',
         });
 
-    text += `🎉 *WhatsApp OTP Received!*\n`;
-    text += `🔑 *OTP:* \`${otpCode}\`  _(tap to copy)_\n`;
-    text += `🕒 *Received:* ${timeStr}\n`;
-    text += `━━━━━━━━━━━━━━━━━━━━\n`;
-    text += `_Tap the OTP code above or click "Copy OTP" to copy._`;
+    text += `\n✅ *OTP Received:* \`${otpCode}\`\n`;
+    text += `🕒 *Time:* ${timeStr}`;
   } else {
-    text += `⏳ *OTP Delivery Status:*\n`;
-    text += `📡 _Waiting for WhatsApp verification SMS / call..._\n`;
-    text += `⏱️ *Your OTP is being sent in ~${waitingSeconds} seconds.*\n`;
-    text += `━━━━━━━━━━━━━━━━━━━━\n`;
-    text += `💡 _Go to WhatsApp, enter \`${number}\`, and send OTP!_`;
+    text += `\n⏳ _Waiting for OTP on \`${number}\`..._`;
   }
 
   return text;
@@ -581,6 +579,7 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC') => {
     remainingBalance: user.balance,
     otpCode: null,
     waitingSeconds: 5,
+    waStatus: phone.whatsappStatus,
   });
 
   const sentMsg = await ctx.editMessageText(cardText, {
@@ -590,6 +589,8 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC') => {
       number: phone.number,
       otpCode: null,
       countryCode: country.code,
+      countryFlag: country.flag,
+      waStatus: phone.whatsappStatus,
     }),
   });
 
@@ -885,6 +886,7 @@ const registerCallbacks = (bot) => {
         otpCode,
         waitingSeconds: 5,
         receivedAt,
+        waStatus: phone.whatsappStatus,
       });
 
       await ctx.editMessageText(card, {
@@ -894,6 +896,8 @@ const registerCallbacks = (bot) => {
           number: phone.number,
           otpCode,
           countryCode: country.code,
+          countryFlag: country.flag,
+          waStatus: phone.whatsappStatus,
         }),
       });
     } catch (err) {

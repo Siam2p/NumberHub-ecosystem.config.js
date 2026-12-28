@@ -10,6 +10,8 @@ const createCountrySchema = z.object({
     code: z.string().length(2),
     dialCode: z.string().min(1),
     flag: z.string().min(1),
+    price: z.coerce.number().min(0).optional(),
+    basePrice: z.coerce.number().min(0).optional(),
     isActive: z.boolean().optional(),
   }),
 });

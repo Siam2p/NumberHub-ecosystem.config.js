@@ -20,6 +20,13 @@ router.get('/available', numberController.getAvailable);
 router.post('/simulate-otp', numberController.simulateOtp);
 router.post('/otp', numberController.simulateOtp);
 
+// WhatsApp checker endpoints (must be registered before /:id)
+router.get('/whatsapp/status', requireAuth, numberController.getWhatsAppStatus);
+router.post('/whatsapp/connect', requireAuth, numberController.connectWhatsApp);
+router.post('/whatsapp/pairing-code', requireAuth, numberController.requestWhatsAppPairingCode);
+router.post('/whatsapp/disconnect', requireAuth, numberController.disconnectWhatsApp);
+router.post('/whatsapp/check', requireAuth, numberController.checkWhatsAppNumbers);
+
 // Protected inventory endpoints
 router.get('/', requireAuth, numberController.getNumbers);
 router.post('/bulk-upload', requireAuth, numberController.bulkUpload);
