@@ -509,7 +509,7 @@ const scheduleOtpDelivery = (chatId, messageId, assignmentId, phone, country, co
 /**
  * Provision a WhatsApp number for a country, check balance, deduct cost, and render the card
  */
-const provisionAndDisplayNumber = async (ctx, countryCode = 'EC') => {
+const provisionAndDisplayNumber = async (ctx, countryCode = 'EC', { isChange = false } = {}) => {
   let user = ctx.state.user;
   if (!user) return ctx.reply('Please send /start first.');
 
@@ -531,8 +531,8 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC') => {
   const price = isFree ? 0 : (countryDoc.price !== undefined ? Number(countryDoc.price) : 0.15);
   const userBalance = Number((user.balance || 0).toFixed(4));
 
-  // Balance Check (only required for paid providers)
-  if (!isFree && userBalance < price) {
+  // Balance Check (skip when swapping an already-allocated number)
+  if (!isFree && !isChange && userBalance < price) {
     const needed = (price - userBalance).toFixed(2);
     const text =
       `⚠️ *Insufficient Balance!*\n` +
@@ -552,13 +552,6 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC') => {
     });
   }
 
-  // Deduct balance for paid providers
-  if (!isFree && price > 0) {
-    user.balance = Number((userBalance - price).toFixed(4));
-    await user.save();
-    ctx.state.user = user;
-  }
-
   const country = {
     ...provider.getCountryConfig(countryCode),
     name: countryDoc.name,
@@ -567,10 +560,17 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC') => {
     price,
   };
 
-  // Allocate 1 number specifically for WhatsApp
+  // Allocate FIRST before deducting balance so failures never charge the user
   const assignments = await assignmentService.assignBatch(user._id, countryCode, 'whatsapp', 1);
   const assignment = assignments[0];
   const phone = assignment.phoneNumberId;
+
+  // Deduct balance only on fresh number requests (not on Change Number swaps)
+  if (!isFree && !isChange && price > 0) {
+    user.balance = Math.max(0, Number((userBalance - price).toFixed(4)));
+    await user.save();
+    ctx.state.user = user;
+  }
 
   const cardText = formatSingleNumberCard({
     number: phone.number,
@@ -582,7 +582,7 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC') => {
     waStatus: phone.whatsappStatus,
   });
 
-  const sentMsg = await ctx.editMessageText(cardText, {
+  const extra = {
     parse_mode: 'Markdown',
     ...singleWhatsAppNumberKeyboard({
       numberId: phone._id,
@@ -592,7 +592,18 @@ const provisionAndDisplayNumber = async (ctx, countryCode = 'EC') => {
       countryFlag: country.flag,
       waStatus: phone.whatsappStatus,
     }),
-  });
+  };
+
+  let sentMsg = null;
+  try {
+    sentMsg = await ctx.editMessageText(cardText, extra);
+  } catch (editErr) {
+    if (String(editErr?.description || editErr?.message || '').includes('message is not modified')) {
+      sentMsg = ctx.callbackQuery?.message || null;
+    } else {
+      sentMsg = await ctx.reply(cardText, extra);
+    }
+  }
 
   if (sentMsg && sentMsg.message_id) {
     await assignmentService.attachTelegramMessage(assignment.batchId, ctx.chat.id, sentMsg.message_id);
@@ -739,15 +750,15 @@ const registerCallbacks = (bot) => {
     }
   });
 
-  // 2. Change Number -> Generates a new number for that country
+  // 2. Change Number -> Generates a DIFFERENT new number for that country (no double charge)
   bot.action(/^change_num_([A-Z]{2})$/, async (ctx) => {
     try {
       const countryCode = ctx.match[1];
       await ctx.answerCbQuery('Getting a new number...');
-      await provisionAndDisplayNumber(ctx, countryCode);
+      await provisionAndDisplayNumber(ctx, countryCode, { isChange: true });
     } catch (err) {
       console.error('[Bot] change_num error:', err);
-      return ctx.reply('⚠️ Error changing number.');
+      return ctx.reply(`⚠️ Error changing number: ${err.message}`);
     }
   });
 

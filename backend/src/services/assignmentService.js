@@ -63,7 +63,7 @@ class AssignmentService {
    * Bypasses payment system entirely (Free mode as requested)
    * If existing numbers in pool are insufficient, uses DeciderProvider to dynamically provision them.
    */
-  async assignBatch(userId, countryCode = 'EC', service = 'whatsapp', count = 3) {
+  async assignBatch(userId, countryCode = 'EC', service = 'whatsapp', count = 3, options = {}) {
     const user = await User.findById(userId);
     if (!user) {
       throw new Error('User not found.');
@@ -72,8 +72,22 @@ class AssignmentService {
       throw new Error(`User account is blocked: ${user.blockedReason || 'Terms violation'}`);
     }
 
-    // Release any previous active batch for clean state if desired
+    // Track previously assigned number IDs so "Change Number" does not return the exact same number
+    const excludeIds = new Set(
+      (options.excludeNumberIds || []).map((id) => String(id))
+    );
+
     if (user.activeBatchId) {
+      const prevAssignments = await Assignment.find({
+        userId: user._id,
+        batchId: user.activeBatchId,
+        status: 'active',
+      })
+        .select('phoneNumberId')
+        .lean();
+      prevAssignments.forEach((a) => {
+        if (a.phoneNumberId) excludeIds.add(String(a.phoneNumberId));
+      });
       await this.releaseBatch(user._id, user.activeBatchId).catch(() => {});
     }
 
@@ -92,8 +106,8 @@ class AssignmentService {
       });
     }
 
-    // 1. Look for available numbers in DB (matches WhatsApp/Telegram or any available in fleet)
-    let availableNumbers = await PhoneNumber.find({
+    // 1. Look for available numbers in DB (excluding previously shown number first)
+    const baseQuery = {
       countryId: country._id,
       status: 'available',
       $or: [
@@ -102,7 +116,12 @@ class AssignmentService {
         { supportedServices: { $exists: false } },
         { supportedServices: { $size: 0 } },
       ],
-    }).limit(count);
+    };
+
+    const excludedList = Array.from(excludeIds);
+    let availableNumbers = await PhoneNumber.find(
+      excludedList.length > 0 ? { ...baseQuery, _id: { $nin: excludedList } } : baseQuery
+    ).limit(count);
 
     // 2. If fewer than needed, query provider with graceful fallback
     if (availableNumbers.length < count) {
@@ -147,8 +166,11 @@ class AssignmentService {
       }
     }
 
-    // Limit to exactly count (3)
+    // Limit to exactly count
     const numbersToAssign = availableNumbers.slice(0, count);
+    if (numbersToAssign.length === 0) {
+      throw new Error(`No other available numbers found for ${country.name} right now.`);
+    }
     const batchId = `batch_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
     const assignments = [];
